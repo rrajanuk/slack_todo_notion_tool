@@ -9,6 +9,7 @@ This bot integrates Slack reactions with Notion, allowing you to create tasks in
 - Each person gets their own task database
 - Parse due dates from message text
 - Support for task properties: Name, Description, Due Date, Priority, and Status
+- Multi-user support for accessing private channels and DMs
 
 ## Setup
 
@@ -21,6 +22,9 @@ This bot integrates Slack reactions with Notion, allowing you to create tasks in
    ```
    SLACK_BOT_TOKEN=your-slack-bot-token
    SLACK_SIGNING_SECRET=your-slack-signing-secret
+   SLACK_CLIENT_ID=your-slack-client-id
+   SLACK_CLIENT_SECRET=your-slack-client-secret
+   APP_URL=your-app-url (e.g., https://your-app.herokuapp.com)
    NOTION_API_KEY=your-notion-api-key
    ```
 4. Run the setup script to create the Notion Task Hub database:
@@ -44,18 +48,39 @@ This bot integrates Slack reactions with Notion, allowing you to create tasks in
 1. Create a new Slack app at [api.slack.com/apps](https://api.slack.com/apps)
 2. Enable the Event Subscriptions feature
 3. Subscribe to the `reaction_added` event
-4. Set the request URL to your server's endpoint: `https://your-domain.com/slack/events`
-5. Generate and install the Bot User OAuth Token
-6. Add the Bot Token and Signing Secret to your `.env` file
+   - Make sure to toggle "Subscribe to events on behalf of users" option
+4. Add the following OAuth scopes:
+   - `reactions:read`
+   - `channels:history`
+   - `groups:history`
+   - `im:history`
+   - `mpim:history`
+   - `users:read`
+5. Configure OAuth:
+   - Set the Redirect URL to `https://your-app-url/slack/oauth_redirect`
+6. Set the request URL to your server's endpoint: `https://your-app-url/slack/events`
+7. Generate and install the Bot User OAuth Token
+8. Add all required tokens and secrets to your `.env` file
+
+## User Installation
+
+For accessing private channels and DMs, each user must authorize the app:
+
+1. Users should visit `https://your-app-url/slack/install`
+2. They will be redirected to Slack to authorize the app
+3. After authorization, their tokens will be stored and used when they add reactions
 
 ## How It Works
 
 1. When a user adds a reaction to a message in Slack, the bot receives a notification
-2. The bot retrieves the message text and user information
-3. The bot checks if the person already has an entry in the Notion Task Hub
-4. If not, it creates a new entry with the person's name and a task database
-5. The bot adds the task to the person's task database with details from the message
-6. Due dates are parsed from the message text if available
+2. The bot checks if the reacting user has previously authorized the app
+   - If so, it uses their token to access the message (works in private channels/DMs)
+   - If not, it falls back to the bot token (only works in public channels)
+3. The bot retrieves the message text and user information
+4. The bot checks if the person already has an entry in the Notion Task Hub
+5. If not, it creates a new entry with the person's name and a task database
+6. The bot adds the task to the person's task database with details from the message
+7. Due dates are parsed from the message text if available
 
 ## Notion Database Structure
 

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { WebClient } = require('@slack/web-api');
 const { createNotionTask } = require('./notion');
 const { parseDueDate } = require('./dateParser');
+const { saveUserToken, getUserToken } = require('./tokenStore');
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -54,16 +55,51 @@ function verifySlackRequest(req, res, next) {
 }
 
 // ──────────────────────────────────────────────────────────────
-// 4. Slack Events endpoint
+// 4. OAuth endpoints for multi-user support
 // ──────────────────────────────────────────────────────────────
-// 4a. Friendly GET for manual pings / browser checks
+app.get('/slack/install', (req, res) => {
+  const clientId = process.env.SLACK_CLIENT_ID;
+  const scopes = 'reactions:read,channels:history,groups:history,im:history,mpim:history,users:read';
+  const redirectUri = `${process.env.APP_URL}/slack/oauth_redirect`;
+  
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${clientId}&scope=${scopes}&redirect_uri=${redirectUri}`;
+  res.redirect(url);
+});
+
+app.get('/slack/oauth_redirect', async (req, res) => {
+  const { code } = req.query;
+  
+  try {
+    const result = await slack.oauth.v2.access({
+      client_id: process.env.SLACK_CLIENT_ID,
+      client_secret: process.env.SLACK_CLIENT_SECRET,
+      code,
+      redirect_uri: `${process.env.APP_URL}/slack/oauth_redirect`
+    });
+
+    if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
+      saveUserToken(result.authed_user.id, result.authed_user.access_token);
+      res.send('Authentication successful! You can now close this window.');
+    } else {
+      res.status(400).send('Authentication failed. Missing user information.');
+    }
+  } catch (error) {
+    console.error('OAuth error:', error);
+    res.status(500).send(`Authentication error: ${error.message}`);
+  }
+});
+
+// ──────────────────────────────────────────────────────────────
+// 5. Slack Events endpoint
+// ──────────────────────────────────────────────────────────────
+// 5a. Friendly GET for manual pings / browser checks
 app.get('/slack/events', (_req, res) => {
   res
     .status(200)
     .send('Slack events endpoint is alive – send a POST with the JSON payload.');
 });
 
-// 4b. Real Slack POST handler
+// 5b. Real Slack POST handler
 app.post('/slack/events', verifySlackRequest, async (req, res) => {
   const { type, challenge, event } = req.body;
 
@@ -77,26 +113,32 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
     handleReactionAdded(event).catch(console.error);
   }
 
-  // Ack within 3 s
+  // Ack within 3 s
   res.sendStatus(200);
 });
 
 // ──────────────────────────────────────────────────────────────
-// 5. Reaction handler
+// 6. Reaction handler
 // ──────────────────────────────────────────────────────────────
 async function handleReactionAdded(event) {
   console.log('Reaction added:', event);
 
-  const { messages } = await slack.conversations.history({
+  // Grab the *reacting* user's token (fallback to bot)
+  const userToken = getUserToken(event.user);
+  const client = new WebClient(userToken || process.env.SLACK_BOT_TOKEN);
+
+  // Fetch the original message (works even in privates if user is a member)
+  const { messages } = await client.conversations.history({
     channel: event.item.channel,
     latest: event.item.ts,
     inclusive: true,
     limit: 1,
   });
+  
   const message = messages?.[0];
   if (!message) return console.log('No message found');
 
-  const { user } = await slack.users.info({ user: message.user });
+  const { user } = await client.users.info({ user: message.user });
 
   const parsedDue = parseDueDate(message.text);
   const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
@@ -117,7 +159,7 @@ async function handleReactionAdded(event) {
 }
 
 // ──────────────────────────────────────────────────────────────
-// 6. Root health‑check & server start
+// 7. Root health‑check & server start
 // ──────────────────────────────────────────────────────────────
 app.get('/', (_req, res) => res.send('Slack‑Notion Integration Bot is running!'));
 
