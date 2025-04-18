@@ -15,7 +15,48 @@ const port = process.env.PORT || 3000;
 connectDB().catch(console.error);
 
 // ──────────────────────────────────────────────────────────────
-// 1. Capture the raw body so we can validate Slack signatures
+// 1. Helper functions
+// ──────────────────────────────────────────────────────────────
+// Function to test if a Slack token is valid
+async function validateSlackToken(token) {
+  if (!token) return { valid: false, reason: 'No token provided' };
+  
+  try {
+    // Create a temporary client with this token
+    const testClient = new WebClient(token);
+    
+    // Call auth.test to validate the token
+    const authResult = await testClient.auth.test();
+    
+    if (!authResult.ok) {
+      return { 
+        valid: false, 
+        reason: authResult.error || 'Unknown error',
+        details: authResult
+      };
+    }
+    
+    // Token is valid, return user info
+    return {
+      valid: true,
+      user_id: authResult.user_id,
+      user: authResult.user,
+      team: authResult.team,
+      scopes: authResult.response_metadata?.scopes || [],
+      acceptedScopes: authResult.response_metadata?.accepted_scopes || []
+    };
+  } catch (error) {
+    return {
+      valid: false,
+      reason: error.data?.error || error.message || 'Unknown error',
+      error_code: error.code,
+      details: error.data
+    };
+  }
+}
+
+// ──────────────────────────────────────────────────────────────
+// 2. Capture the raw body so we can validate Slack signatures
 // ──────────────────────────────────────────────────────────────
 const rawBodySaver = (req, _res, buf, encoding) => {
   if (buf && buf.length) {
@@ -27,12 +68,12 @@ app.use(bodyParser.json({ verify: rawBodySaver }));
 app.use(bodyParser.urlencoded({ extended: true, verify: rawBodySaver }));
 
 // ──────────────────────────────────────────────────────────────
-// 2. Slack bot client (fallback)
+// 3. Slack bot client (fallback)
 // ──────────────────────────────────────────────────────────────
 const botClient = new WebClient(process.env.SLACK_BOT_TOKEN);
 
 // ──────────────────────────────────────────────────────────────
-// 3. Verify Slack signing secret (disable during first URL‑verify)
+// 4. Verify Slack signing secret (disable during first URL‑verify)
 // ──────────────────────────────────────────────────────────────
 function verifySlackRequest(req, res, next) {
   const ts = req.headers['x-slack-request-timestamp'];
@@ -59,7 +100,7 @@ function verifySlackRequest(req, res, next) {
 }
 
 // ──────────────────────────────────────────────────────────────
-// 4. OAuth install + callback (user‑level tokens)
+// 5. OAuth install + callback (user‑level tokens)
 // ──────────────────────────────────────────────────────────────
 const redirectURI =
   process.env.OAUTH_REDIRECT ||
@@ -97,31 +138,92 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       return res.status(400).send(`Authentication failed: ${result.error}`);
     }
 
-    // Check for token in the response
-    if (result.authed_user && result.authed_user.id) {
-      // Prefer user token if available (from user_scopes), otherwise use the bot token
-      const tokenToStore = (result.authed_user.access_token) ? 
-                          result.authed_user.access_token : 
-                          result.access_token;
+    // Check for user token in the response
+    if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
+      // Validate the user token before storing
+      const userTokenValidation = await validateSlackToken(result.authed_user.access_token);
+      console.log('User token validation result:', userTokenValidation);
       
-      if (tokenToStore) {
-        console.log(`Saving token for user ${result.authed_user.id} (${result.authed_user.access_token ? 'user token' : 'bot token'})`);
-        await saveUserToken(result.authed_user.id, tokenToStore);
-        return res.send('Authentication successful! You can now close this window.');
+      if (userTokenValidation.valid) {
+        // Store the validated user token
+        console.log(`Saving validated user token for user ${result.authed_user.id}`);
+        await saveUserToken(result.authed_user.id, result.authed_user.access_token);
+        
+        // Log information about the token and scopes
+        console.log(`User token scopes: ${userTokenValidation.scopes.join(', ')}`);
+        
+        return res.send(`
+          <html>
+            <head><title>Authentication Successful</title></head>
+            <body>
+              <h1>Authentication Successful!</h1>
+              <p>Your user token has been saved. You can now use the wonder-woman reaction to create tasks.</p>
+              <p>Token type: User token</p>
+              <p>Scopes: ${userTokenValidation.scopes.join(', ')}</p>
+              <p>You can close this window now.</p>
+            </body>
+          </html>
+        `);
+      } else {
+        console.error(`User token validation failed: ${userTokenValidation.reason}`);
       }
     }
     
-    // If we got here, something is wrong with the response format
-    console.error('Invalid OAuth response:', result);
-    return res.status(400).send('Authentication failed: Invalid response format');
+    // If user token validation failed or not available, try workspace token
+    if (result.access_token) {
+      // Validate the workspace token
+      const workspaceTokenValidation = await validateSlackToken(result.access_token);
+      console.log('Workspace token validation result:', workspaceTokenValidation);
+      
+      if (workspaceTokenValidation.valid && result.authed_user && result.authed_user.id) {
+        // Store the validated workspace token as a fallback
+        console.log(`Saving validated workspace token for user ${result.authed_user.id}`);
+        await saveUserToken(result.authed_user.id, result.access_token);
+        
+        return res.send(`
+          <html>
+            <head><title>Authentication Partially Successful</title></head>
+            <body>
+              <h1>Authentication Partially Successful</h1>
+              <p>Only a workspace token was obtained and validated. For best results, please reinstall the app and ensure you approve all permissions.</p>
+              <p>Token type: Workspace token</p>
+              <p>Scopes: ${workspaceTokenValidation.scopes.join(', ')}</p>
+              <p>You can close this window now.</p>
+            </body>
+          </html>
+        `);
+      }
+    }
+    
+    // If we got here, no valid tokens were found
+    console.error('No valid tokens found in the response');
+    return res.status(400).send(`
+      <html>
+        <head><title>Authentication Failed</title></head>
+        <body>
+          <h1>Authentication Failed</h1>
+          <p>No valid token was found in the response. Please try again and ensure you approve all requested permissions.</p>
+          <p>Error: No valid token found or validation failed</p>
+        </body>
+      </html>
+    `);
   } catch (error) {
     console.error('OAuth error details:', error);
-    res.status(500).send(`Authentication error: ${error.message}`);
+    res.status(500).send(`
+      <html>
+        <head><title>Authentication Error</title></head>
+        <body>
+          <h1>Authentication Error</h1>
+          <p>An error occurred during authentication.</p>
+          <p>Error: ${error.message}</p>
+        </body>
+      </html>
+    `);
   }
 });
 
 // ──────────────────────────────────────────────────────────────
-// 5. Slack Events endpoint
+// 6. Slack Events endpoint
 // ──────────────────────────────────────────────────────────────
 app.get('/slack/events', (_req, res) => {
   res
@@ -177,87 +279,163 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────
-// 6. Reaction handler
+// 7. Reaction handler
 // ──────────────────────────────────────────────────────────────
 async function handleReactionAdded(event) {
   console.log('Processing reaction with details:', event);
 
-  // Try with user token first, fall back to bot token if user token fails
-  const userToken = getUserToken(event.user);
+  // Get user token
+  const userToken = await getUserToken(event.user);
   
-  // First attempt with user token
-  if (userToken) {
-    try {
-      console.log(`First attempt: Using token for user ${event.user} to access message history`);
-      const userClient = new WebClient(userToken);
-      
-      const { messages } = await userClient.conversations.history({
-        channel: event.item.channel,
-        latest: event.item.ts,
-        inclusive: true,
-        limit: 1,
-      });
-      
-      if (messages?.[0]) {
-        return await processMessage(event, messages[0], userClient);
-      } else {
-        console.log('No message found using user token, trying bot token...');
-      }
-    } catch (error) {
-      console.log(`Error using user token: ${error.message}, trying bot token...`);
-    }
-  } else {
-    console.log('No user token found, using bot token...');
+  if (!userToken) {
+    console.log(`No token found for user ${event.user}. User needs to install the app.`);
+    return;
   }
   
-  // Second attempt with bot token
+  // Validate the token first
+  const tokenValidation = await validateSlackToken(userToken);
+  if (!tokenValidation.valid) {
+    console.log(`Invalid token for user ${event.user}: ${tokenValidation.reason}`);
+    console.log('User should reinstall the app to refresh their token.');
+    return;
+  }
+  
+  console.log(`Found valid token for user ${event.user}, attempting to process reaction...`);
+  
+  // Use validated user token to create client
+  const userClient = new WebClient(userToken);
+  let message = null;
+  
   try {
-    console.log('Second attempt: Using bot token to access message history');
-    const botClient = new WebClient(process.env.SLACK_BOT_TOKEN);
+    console.log(`Using validated token for user ${event.user} to access message history`);
     
-    const { messages } = await botClient.conversations.history({
+    // Log channel details to help debug
+    console.log(`Channel ID: ${event.item.channel}, Message timestamp: ${event.item.ts}`);
+    
+    // Try to get the message
+    const historyResult = await userClient.conversations.history({
       channel: event.item.channel,
       latest: event.item.ts,
       inclusive: true,
       limit: 1,
     });
     
-    if (messages?.[0]) {
-      return await processMessage(event, messages[0], botClient);
+    console.log(`History API response status: ${historyResult.ok ? 'success' : 'failed'}`);
+    
+    if (historyResult.messages && historyResult.messages.length > 0) {
+      message = historyResult.messages[0];
+      console.log(`Successfully retrieved message: "${message.text?.substring(0, 50)}..."`);
+      
+      return await processMessage(event, message, userClient);
     } else {
-      console.log('No message found using bot token either, giving up');
-      return;
+      console.log(`No message found in the response, messages array length: ${historyResult.messages?.length || 0}`);
+      
+      // Check if the user is in the channel
+      try {
+        const channelInfo = await userClient.conversations.info({ channel: event.item.channel });
+        console.log(`Channel ${event.item.channel} exists: ${channelInfo.ok}`);
+        
+        // Check if user is a member of the channel
+        const membersList = await userClient.conversations.members({ 
+          channel: event.item.channel,
+          limit: 1000 // Adjust as needed
+        });
+        
+        const isMember = membersList.members.includes(event.user);
+        console.log(`User ${event.user} is${isMember ? '' : ' not'} a member of the channel ${event.item.channel}`);
+        
+        if (!isMember) {
+          console.log(`User needs to join the channel to access messages`);
+        }
+      } catch (channelError) {
+        console.log(`Error checking channel membership: ${channelError.message}`);
+      }
     }
   } catch (error) {
-    console.error('Error using bot token:', error);
+    console.error(`Error using user token:`, error);
+    console.log(`Error code: ${error.code}, Error data:`, error.data);
+    
+    // Handle specific error cases
+    if (error.data?.error === 'invalid_auth' || error.data?.error === 'token_expired') {
+      console.log(`Invalid or expired token for user ${event.user}. User should reinstall the app.`);
+    }
+    
+    if (error.data?.error === 'not_in_channel') {
+      console.log(`User ${event.user} is not in channel ${event.item.channel}. They need to join the channel.`);
+    }
+    
+    if (error.data?.error === 'channel_not_found') {
+      console.log(`Channel ${event.item.channel} not found. It may be private or deleted.`);
+    }
+  }
+  
+  // At this point, we failed to process with user token
+  console.log('Could not process message. User may need to reinstall the app with proper permissions or join the channel.');
+}
+
+// Create a task with minimal information when we can't access the full message
+async function createMinimalTask(event, client) {
+  try {
+    // Try to get user info if possible
+    let userName = 'Unknown User';
+    try {
+      const userInfo = await client.users.info({ user: event.item_user || event.user });
+      userName = userInfo.user.real_name || userInfo.user.name || 'Unknown User';
+    } catch (error) {
+      console.log(`Couldn't retrieve user info: ${error.message}`);
+    }
+    
+    const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .split('T')[0];
+    
+    const task = {
+      name: `Task from Slack (minimal info)`,
+      description: `Reaction added to a message in channel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nReaction: ${event.reaction}\nReacted by: ${event.user}`,
+      assignee: userName,
+      dueDate: defaultDue,
+      priority: 'Medium',
+      status: 'Not Started',
+    };
+    
+    console.log('Creating Notion task with minimal info:', task);
+    return await createNotionTask(task);
+  } catch (error) {
+    console.error('Error creating minimal task:', error);
     throw error;
   }
 }
 
 // Helper function to process a message and create a Notion task
 async function processMessage(event, message, client) {
-  const { user } = await client.users.info({ user: message.user });
+  try {
+    const { user } = await client.users.info({ user: message.user });
 
-  const parsedDue = parseDueDate(message.text);
-  const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .split('T')[0];
+    const parsedDue = parseDueDate(message.text);
+    const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .split('T')[0];
 
-  const task = {
-    name: `Task from Slack: ${message.text.slice(0, 50)}${message.text.length > 50 ? '…' : ''}`,
-    description: `Original message: ${message.text}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}`,
-    assignee: user.real_name || user.name,
-    dueDate: parsedDue || defaultDue,
-    priority: 'Medium',
-    status: 'Not Started',
-  };
+    const task = {
+      name: `Task from Slack: ${message.text.slice(0, 50)}${message.text.length > 50 ? '…' : ''}`,
+      description: `Original message: ${message.text}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}`,
+      assignee: user.real_name || user.name,
+      dueDate: parsedDue || defaultDue,
+      priority: 'Medium',
+      status: 'Not Started',
+    };
 
-  console.log('Creating Notion task:', task);
-  return await createNotionTask(task);
+    console.log('Creating Notion task:', task);
+    return await createNotionTask(task);
+  } catch (error) {
+    console.error('Error processing full message:', error);
+    // If we fail to process the full message, fall back to minimal task
+    return await createMinimalTask(event, client);
+  }
 }
 
 // ──────────────────────────────────────────────────────────────
-// 7. Root health‑check & server start
+// 8. Root health‑check & server start
 // ──────────────────────────────────────────────────────────────
 app.get('/', (_req, res) => res.send('Slack‑Notion Integration Bot is running!'));
 

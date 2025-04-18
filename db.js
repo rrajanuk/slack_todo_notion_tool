@@ -41,11 +41,37 @@ async function saveUserToken(userId, token) {
 }
 
 async function getUserToken(userId) {
+  if (!userId) {
+    console.error('getUserToken called with null or undefined userId');
+    return null;
+  }
+  
   try {
-    const result = await pool.query('SELECT token FROM user_tokens WHERE user_id = $1', [userId]);
-    return result.rows.length > 0 ? result.rows[0].token : null;
+    console.log(`Retrieving token for user: ${userId}`);
+    const result = await pool.query('SELECT token, updated_at FROM user_tokens WHERE user_id = $1', [userId]);
+    
+    if (result.rows.length === 0) {
+      console.log(`No token found for user: ${userId}`);
+      return null;
+    }
+    
+    const { token, updated_at } = result.rows[0];
+    
+    // Log when the token was last updated
+    const lastUpdated = new Date(updated_at);
+    const ageInDays = (Date.now() - lastUpdated.getTime()) / (1000 * 60 * 60 * 24);
+    console.log(`Token for user ${userId} was last updated ${ageInDays.toFixed(1)} days ago`);
+    
+    // Check if token looks valid (basic check)
+    if (!token || typeof token !== 'string' || token.trim() === '') {
+      console.error(`Invalid token format for user: ${userId}`);
+      return null;
+    }
+    
+    console.log(`Successfully retrieved token for user: ${userId}`);
+    return token;
   } catch (error) {
-    console.error('Error getting user token:', error);
+    console.error(`Database error while getting token for user ${userId}:`, error);
     return null;
   }
 }
