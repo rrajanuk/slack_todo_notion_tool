@@ -75,30 +75,42 @@ app.get('/slack/install', (_req, res) => {
 
 app.get('/slack/oauth_redirect', async (req, res) => {
   const { code } = req.query;
-  if (!code) return res.status(400).send('Missing code param');
-
+  
   try {
+    // Use this exact redirect URI - don't rely on a variable
+    const redirectURI = "https://fathomless-falls-52774-b4a9a959700b.herokuapp.com/slack/oauth_redirect";
+    
+    // Option 1: Using the slack SDK (recommended)
+    const result = await slack.oauth.v2.access({
+      client_id: process.env.SLACK_CLIENT_ID,
+      client_secret: process.env.SLACK_CLIENT_SECRET,
+      code,
+      redirect_uri: redirectURI
+    });
+
+    // OR Option 2: Using axios (if that's what you prefer)
+    /*
     const result = await axios.post('https://slack.com/api/oauth.v2.access', null, {
       params: {
         code,
         client_id: process.env.SLACK_CLIENT_ID,
         client_secret: process.env.SLACK_CLIENT_SECRET,
-        redirect_uri: redirectURI,
+        redirect_uri: redirectURI
       },
     });
+    const data = result.data;
+    */
 
-    if (!result.data.ok) {
-      console.error('OAuth error:', result.data);
-      return res.status(500).send(`OAuth failed: ${result.data.error}`);
+    if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
+      saveUserToken(result.authed_user.id, result.authed_user.access_token);
+      res.send('Authentication successful! You can now close this window.');
+    } else {
+      console.error('OAuth error:', result);
+      res.status(400).send('Authentication failed. Missing user information.');
     }
-
-    const { authed_user } = result.data;
-    saveUserToken(authed_user.id, authed_user.access_token);
-
-    return res.send('✅ Slack authorization complete — you can close this tab.');
-  } catch (err) {
-    console.error('OAuth exception:', err);
-    res.status(500).send('OAuth exception');
+  } catch (error) {
+    console.error('OAuth error:', error);
+    res.status(500).send(`Authentication error: ${error.message}`);
   }
 });
 
