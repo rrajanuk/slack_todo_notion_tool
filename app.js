@@ -69,7 +69,7 @@ app.get('/slack/install', (_req, res) => {
   const params = new URLSearchParams({
     client_id: process.env.SLACK_CLIENT_ID,
     scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read',
-    user_scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read',
+    user_scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read',
     redirect_uri: redirectURI,
     state: crypto.randomBytes(8).toString('hex'),
   });
@@ -136,25 +136,41 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
     return res.status(200).json({ challenge });
   }
 
-  if (type === 'event_callback' && event?.type === 'reaction_added') {
-    // Check reaction type first
-    if (event.reaction !== 'wonder-woman') {
-      console.log(`❌ Ignoring reaction - Expected "wonder-woman" but received "${event.reaction}" from user ${event.user}`);
-      return res.sendStatus(200);
-    }
-
-    // Then check if user is authorized
-    const isAuthorizedUser = getUserToken(event.user);
-    if (!isAuthorizedUser) {
-      console.log(`❌ Ignoring reaction - Unauthorized user ${event.user} used the correct "wonder-woman" emoji`);
-      return res.sendStatus(200);
-    }
-
-    // If we get here, both conditions are met
-    console.log(`✅ Processing "wonder-woman" reaction from authorized user: ${event.user}`);
-    handleReactionAdded(event).catch(error => {
-      console.error('Error processing reaction:', error);
+  if (type === 'event_callback') {
+    // Log detailed information about all incoming events
+    console.log('Event received:', {
+      event_type: event?.type,
+      event_user: event?.user,
+      event_source: req.body.event_context || 'unknown',
+      channel_type: event?.item?.channel?.startsWith('D') ? 'DM' : 
+                  event?.item?.channel?.startsWith('C') ? 'public channel' : 'unknown',
+      item: event?.item,
+      authorizations: req.body.authorizations
     });
+
+    if (event?.type === 'reaction_added') {
+      // Check reaction type first
+      if (event.reaction !== 'wonder-woman') {
+        console.log(`❌ Ignoring reaction - Expected "wonder-woman" but received "${event.reaction}" from user ${event.user}`);
+        return res.sendStatus(200);
+      }
+
+      // Then check if user is authorized
+      const userToken = getUserToken(event.user);
+      if (!userToken) {
+        console.log(`❌ Ignoring reaction - Unauthorized user ${event.user} used the correct "wonder-woman" emoji`);
+        return res.sendStatus(200);
+      }
+
+      // If we get here, both conditions are met
+      console.log(`✅ Processing "wonder-woman" reaction from authorized user: ${event.user}`);
+      
+      try {
+        await handleReactionAdded(event);
+      } catch (error) {
+        console.error('Error processing reaction:', error);
+      }
+    }
   }
 
   res.sendStatus(200);
@@ -164,21 +180,62 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 // 6. Reaction handler
 // ──────────────────────────────────────────────────────────────
 async function handleReactionAdded(event) {
-  console.log('Reaction added:', event);
+  console.log('Processing reaction with details:', event);
 
-  // We've already verified this is from an authorized user in the route handler
+  // Try with user token first, fall back to bot token if user token fails
   const userToken = getUserToken(event.user);
-  const client = new WebClient(userToken || process.env.SLACK_BOT_TOKEN);
+  
+  // First attempt with user token
+  if (userToken) {
+    try {
+      console.log(`First attempt: Using token for user ${event.user} to access message history`);
+      const userClient = new WebClient(userToken);
+      
+      const { messages } = await userClient.conversations.history({
+        channel: event.item.channel,
+        latest: event.item.ts,
+        inclusive: true,
+        limit: 1,
+      });
+      
+      if (messages?.[0]) {
+        return await processMessage(event, messages[0], userClient);
+      } else {
+        console.log('No message found using user token, trying bot token...');
+      }
+    } catch (error) {
+      console.log(`Error using user token: ${error.message}, trying bot token...`);
+    }
+  } else {
+    console.log('No user token found, using bot token...');
+  }
+  
+  // Second attempt with bot token
+  try {
+    console.log('Second attempt: Using bot token to access message history');
+    const botClient = new WebClient(process.env.SLACK_BOT_TOKEN);
+    
+    const { messages } = await botClient.conversations.history({
+      channel: event.item.channel,
+      latest: event.item.ts,
+      inclusive: true,
+      limit: 1,
+    });
+    
+    if (messages?.[0]) {
+      return await processMessage(event, messages[0], botClient);
+    } else {
+      console.log('No message found using bot token either, giving up');
+      return;
+    }
+  } catch (error) {
+    console.error('Error using bot token:', error);
+    throw error;
+  }
+}
 
-  const { messages } = await client.conversations.history({
-    channel: event.item.channel,
-    latest: event.item.ts,
-    inclusive: true,
-    limit: 1,
-  });
-  const message = messages?.[0];
-  if (!message) return console.log('No message found');
-
+// Helper function to process a message and create a Notion task
+async function processMessage(event, message, client) {
   const { user } = await client.users.info({ user: message.user });
 
   const parsedDue = parseDueDate(message.text);
@@ -187,7 +244,7 @@ async function handleReactionAdded(event) {
     .split('T')[0];
 
   const task = {
-    name: `Task from Slack: ${message.text.slice(0, 50)}…`,
+    name: `Task from Slack: ${message.text.slice(0, 50)}${message.text.length > 50 ? '…' : ''}`,
     description: `Original message: ${message.text}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}`,
     assignee: user.real_name || user.name,
     dueDate: parsedDue || defaultDue,
@@ -196,7 +253,7 @@ async function handleReactionAdded(event) {
   };
 
   console.log('Creating Notion task:', task);
-  await createNotionTask(task);
+  return await createNotionTask(task);
 }
 
 // ──────────────────────────────────────────────────────────────
