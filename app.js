@@ -241,70 +241,98 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────
-// 7. Reaction handler
+// 7. Message Fetching and Reaction Handling
 // ──────────────────────────────────────────────────────────────
-async function handleReactionAdded(event) {
-  console.log('Handling reaction added event:', event);
+// Helper function to safely fetch message with fallback to bot token if needed
+async function safeFetchMessage(event) {
+  const { channel, ts } = event.item;
+  
+  // Try with user token first
   const userToken = await getUserToken(event.user);
-  
-  if (!userToken) {
-    console.log(`No token found for user ${event.user}. User needs to install the app.`);
-    return;
-  }
-  
-  const tokenValidation = await validateSlackToken(userToken);
-  if (!tokenValidation.valid) {
-    console.log(`Invalid token for user ${event.user}: ${tokenValidation.reason}`);
-    console.log('User should reinstall the app to refresh their token.');
-    return;
-  }
-  
-  const userClient = new WebClient(userToken);
-  let message = null;
-  
-  try {
-    const historyResult = await userClient.conversations.history({
-      channel: event.item.channel,
-      latest: event.item.ts,
-      inclusive: true,
-      limit: 1,
-    });
-    
-    if (historyResult.messages && historyResult.messages.length > 0) {
-      message = historyResult.messages[0];
-      return await processMessage(event, message, userClient);
-    } else {
-      try {
-        const channelInfo = await userClient.conversations.info({ channel: event.item.channel });
-        const membersList = await userClient.conversations.members({ 
-          channel: event.item.channel,
-          limit: 1000
-        });
-        
-        const isMember = membersList.members.includes(event.user);
-        if (!isMember) {
-          console.log(`User needs to join the channel to access messages`);
-        }
-      } catch (channelError) {
-        console.log(`Error checking channel membership: ${channelError.message}`);
+  if (userToken) {
+    try {
+      const userClient = new WebClient(userToken);
+      const result = await userClient.conversations.history({
+        channel,
+        latest: ts,
+        inclusive: true,
+        limit: 1
+      });
+      
+      if (result.messages && result.messages.length > 0) {
+        return { message: result.messages[0], client: userClient };
+      }
+    } catch (error) {
+      // Only log channel_not_found errors when falling back to bot token
+      if (error.data?.error === 'channel_not_found') {
+        console.log('[SAFE]', 'fallback to bot token', channel);
+      } else {
+        console.log(`User token error: ${error.data?.error || error.message}`);
       }
     }
+  }
+  
+  // Fall back to bot token
+  try {
+    // For public channels, try to join first if it's a not_in_channel error
+    if (channel.startsWith('C')) {
+      try {
+        await botClient.conversations.join({ channel });
+      } catch (joinError) {
+        // Ignore join errors, we'll try to fetch anyway
+      }
+    }
+    
+    const result = await botClient.conversations.history({
+      channel,
+      latest: ts,
+      inclusive: true,
+      limit: 1
+    });
+    
+    if (result.messages && result.messages.length > 0) {
+      return { message: result.messages[0], client: botClient };
+    }
   } catch (error) {
-    console.error(`Error using user token:`, error);
-    if (error.data?.error === 'invalid_auth' || error.data?.error === 'token_expired') {
-      console.log(`Invalid or expired token for user ${event.user}. User should reinstall the app.`);
-    }
-    
-    if (error.data?.error === 'not_in_channel') {
-      console.log(`User ${event.user} is not in channel ${event.item.channel}. They need to join the channel.`);
-    }
-    
-    if (error.data?.error === 'channel_not_found') {
-      console.log(`Channel ${event.item.channel} not found. It may be private or deleted.`);
+    if (error.data?.error === 'not_in_channel' && channel.startsWith('C')) {
+      try {
+        // Try to join the channel and fetch again
+        await botClient.conversations.join({ channel });
+        
+        // Retry after joining
+        const retryResult = await botClient.conversations.history({
+          channel,
+          latest: ts,
+          inclusive: true,
+          limit: 1
+        });
+        
+        if (retryResult.messages && retryResult.messages.length > 0) {
+          return { message: retryResult.messages[0], client: botClient };
+        }
+      } catch (retryError) {
+        console.warn('[SAFE]', 'still unavailable after join attempt', channel);
+      }
+    } else {
+      console.warn('[SAFE]', 'still unavailable', channel, error.data?.error || error.message);
     }
   }
   
-  console.log('Could not process message. User may need to reinstall the app with proper permissions or join the channel.');
+  // If we get here, both attempts failed
+  return null;
+}
+
+// Handle reaction added event
+async function handleReactionAdded(event) {
+  const fetchResult = await safeFetchMessage(event);
+  
+  if (!fetchResult) {
+    console.log('Failed to fetch message for reaction event.');
+    return;
+  }
+  
+  const { message, client } = fetchResult;
+  return await processMessage(event, message, client);
 }
 
 // Create a task with minimal information when we can't access the full message
