@@ -244,6 +244,7 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 // 7. Reaction handler
 // ──────────────────────────────────────────────────────────────
 async function handleReactionAdded(event) {
+  console.log('Handling reaction added event:', event);
   const userToken = await getUserToken(event.user);
   
   if (!userToken) {
