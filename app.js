@@ -125,7 +125,13 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
   }
 
   if (type === 'event_callback' && event?.type === 'reaction_added') {
-    handleReactionAdded(event).catch(console.error);
+    // Only process the event if it's a "wonder-woman" reaction from an authorized user
+    if (event.reaction === 'wonder-woman' && getUserToken(event.user)) {
+      console.log('Processing wonder-woman reaction from authorized user:', event.user);
+      handleReactionAdded(event).catch(console.error);
+    } else {
+      console.log('Ignoring reaction - not wonder-woman or unauthorized user:', event.reaction, event.user);
+    }
   }
 
   res.sendStatus(200);
@@ -137,7 +143,7 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 async function handleReactionAdded(event) {
   console.log('Reaction added:', event);
 
-  // Prefer the reacting user's token for private data; fallback to bot
+  // We've already verified this is from an authorized user in the route handler
   const userToken = getUserToken(event.user);
   const client = new WebClient(userToken || process.env.SLACK_BOT_TOKEN);
 
