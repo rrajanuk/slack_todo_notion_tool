@@ -81,7 +81,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
     const redirectURI = "https://fathomless-falls-52774-b4a9a959700b.herokuapp.com/slack/oauth_redirect";
     
     // Option 1: Using the slack SDK (recommended)
-    const result = await slack.oauth.v2.access({
+    const result = await botClient.oauth.v2.access({
       client_id: process.env.SLACK_CLIENT_ID,
       client_secret: process.env.SLACK_CLIENT_SECRET,
       code,
