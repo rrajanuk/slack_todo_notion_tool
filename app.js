@@ -304,17 +304,26 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
   }
 
   if (type === 'event_callback') {
+    console.log('Received event:', JSON.stringify(event, null, 2));
     
     if (event?.type === 'reaction_added') {
+      console.log(`Reaction received: "${event.reaction}" from user: ${event.user}`);
+      
       // Check reaction type first
       if (event.reaction !== 'wonder-woman') {
+        console.log(`Ignoring reaction "${event.reaction}" - not wonder-woman`);
         return res.sendStatus(200);
       }
+      
+      console.log(`✅ Wonder-Woman reaction detected from user: ${event.user}`);
+      
       // Then check if user is authorized
       const userToken = getUserToken(event.user);
       if (!userToken) {
+        console.log(`❌ User ${event.user} is not authorized - no token found`);
         return res.sendStatus(200);
       }
+      
       // If we get here, both conditions are met
       console.log(`✅ Processing "wonder-woman" reaction from authorized user: ${event.user}`);
       
@@ -547,8 +556,11 @@ async function safeFetchMessage(event) {
 
 // Handle reaction added event
 async function handleReactionAdded(event) {
+  console.log(`[DEBUG] handleReactionAdded called for user ${event.user}, reaction ${event.reaction}`);
+  
   // Send an ephemeral message with a button for wonder-woman reactions
   if (event.reaction === 'wonder-woman') {
+    console.log(`[DEBUG] Preparing to send ephemeral message for wonder-woman reaction`);
     try {
       // Prepare the message with button
       const channelId = event.item.channel;
@@ -557,7 +569,10 @@ async function handleReactionAdded(event) {
         ts: event.item.ts 
       });
       
-      await botClient.chat.postEphemeral({
+      console.log(`[DEBUG] Sending ephemeral message to channel: ${channelId}, user: ${event.user}`);
+      console.log(`[DEBUG] Message info: ${messageInfo}`);
+      
+      const ephemeralResult = await botClient.chat.postEphemeral({
         channel: channelId,
         user: event.user,
         blocks: [
@@ -587,13 +602,16 @@ async function handleReactionAdded(event) {
         ]
       });
       
-      console.log('[WW] sent button to user:', event.user, 'for channel:', channelId);
+      console.log(`[WW] sent button to user: ${event.user}, for channel: ${channelId}`);
+      console.log(`[DEBUG] Ephemeral message response:`, JSON.stringify(ephemeralResult, null, 2));
     } catch (error) {
       console.error('[WW] Error sending ephemeral message:', error);
+      console.error(`[DEBUG] Error details:`, JSON.stringify(error, null, 2));
     }
   }
   
   // Attempt to fetch the message
+  console.log(`[DEBUG] Attempting to fetch message for reaction event`);
   const fetchResult = await safeFetchMessage(event);
   
   if (!fetchResult) {
@@ -602,6 +620,7 @@ async function handleReactionAdded(event) {
   }
   
   const { message, client } = fetchResult;
+  console.log(`[DEBUG] Successfully fetched message, processing for task creation`);
   return await processMessage(event, message, client);
 }
 
