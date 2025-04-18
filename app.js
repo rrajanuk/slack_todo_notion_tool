@@ -65,8 +65,8 @@ const redirectURI =
 app.get('/slack/install', (_req, res) => {
   const params = new URLSearchParams({
     client_id: process.env.SLACK_CLIENT_ID,
-    scope:
-      'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read',
+    scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read',
+    user_scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read',
     redirect_uri: redirectURI,
     state: crypto.randomBytes(8).toString('hex'),
   });
@@ -77,10 +77,8 @@ app.get('/slack/oauth_redirect', async (req, res) => {
   const { code } = req.query;
   
   try {
-    // Use this exact redirect URI - don't rely on a variable
     const redirectURI = "https://fathomless-falls-52774-b4a9a959700b.herokuapp.com/slack/oauth_redirect";
     
-    // Option 1: Using the slack SDK (recommended)
     const result = await botClient.oauth.v2.access({
       client_id: process.env.SLACK_CLIENT_ID,
       client_secret: process.env.SLACK_CLIENT_SECRET,
@@ -88,28 +86,24 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       redirect_uri: redirectURI
     });
 
-    // OR Option 2: Using axios (if that's what you prefer)
-    /*
-    const result = await axios.post('https://slack.com/api/oauth.v2.access', null, {
-      params: {
-        code,
-        client_id: process.env.SLACK_CLIENT_ID,
-        client_secret: process.env.SLACK_CLIENT_SECRET,
-        redirect_uri: redirectURI
-      },
-    });
-    const data = result.data;
-    */
+    console.log('OAuth response:', JSON.stringify(result, null, 2));
 
-    if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
-      saveUserToken(result.authed_user.id, result.authed_user.access_token);
-      res.send('Authentication successful! You can now close this window.');
+    // Check if we have a valid response
+    if (!result.ok) {
+      console.error('Slack OAuth error:', result.error);
+      return res.status(400).send(`Authentication failed: ${result.error}`);
+    }
+
+    // Save the bot token if we got one
+    if (result.access_token && result.authed_user && result.authed_user.id) {
+      saveUserToken(result.authed_user.id, result.access_token);
+      return res.send('Authentication successful! You can now close this window.');
     } else {
-      console.error('OAuth error:', result);
-      res.status(400).send('Authentication failed. Missing user information.');
+      console.error('Invalid OAuth response:', result);
+      return res.status(400).send('Authentication failed: Invalid response format');
     }
   } catch (error) {
-    console.error('OAuth error:', error);
+    console.error('OAuth error details:', error);
     res.status(500).send(`Authentication error: ${error.message}`);
   }
 });
