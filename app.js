@@ -570,11 +570,12 @@ async function handleReactionAdded(event) {
       });
       
       console.log(`[DEBUG] Sending ephemeral message to channel: ${channelId}, user: ${event.user}`);
-      console.log(`[DEBUG] Message info: ${messageInfo}`);
       
+      // Try with a simpler approach for the ephemeral message
       const ephemeralResult = await botClient.chat.postEphemeral({
         channel: channelId,
         user: event.user,
+        text: "You added a Wonder-Woman reaction. Click the button to create a task in Notion.",
         blocks: [
           {
             type: "section",
@@ -585,17 +586,16 @@ async function handleReactionAdded(event) {
           },
           {
             type: "actions",
+            block_id: "wonder_woman_actions",
             elements: [
               {
                 type: "button",
                 text: {
                   type: "plain_text",
-                  text: "Open Task Modal",
-                  emoji: true
+                  text: "Open Task Modal"
                 },
                 action_id: "open_task_modal_ww",
-                value: messageInfo,
-                style: "primary"
+                value: messageInfo
               }
             ]
           }
@@ -606,7 +606,38 @@ async function handleReactionAdded(event) {
       console.log(`[DEBUG] Ephemeral message response:`, JSON.stringify(ephemeralResult, null, 2));
     } catch (error) {
       console.error('[WW] Error sending ephemeral message:', error);
-      console.error(`[DEBUG] Error details:`, JSON.stringify(error, null, 2));
+      console.error('[WW] Error details:', error.message);
+      
+      // Try a simpler fallback approach if the first approach fails
+      try {
+        console.log('[WW] Attempting fallback method for ephemeral message');
+        await botClient.chat.postEphemeral({
+          channel: event.item.channel,
+          user: event.user,
+          text: "You added a Wonder-Woman reaction. Create a task in Notion?",
+          attachments: [
+            {
+              text: "Click the button below to create a task",
+              fallback: "Unable to create a task",
+              callback_id: "open_task_modal_ww",
+              actions: [
+                {
+                  name: "open_modal",
+                  text: "Open Task Modal",
+                  type: "button",
+                  value: JSON.stringify({ 
+                    channel: event.item.channel, 
+                    ts: event.item.ts 
+                  })
+                }
+              ]
+            }
+          ]
+        });
+        console.log('[WW] Sent fallback ephemeral message successfully');
+      } catch (fallbackError) {
+        console.error('[WW] Fallback ephemeral message also failed:', fallbackError.message);
+      }
     }
   }
   
