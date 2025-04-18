@@ -409,7 +409,17 @@ async function createMinimalTask(event, client) {
 // Helper function to process a message and create a Notion task
 async function processMessage(event, message, client) {
   try {
-    const { user } = await client.users.info({ user: message.user });
+    // Default assignee value in case we can't get user info
+    let assignee = "Unknown User";
+    
+    try {
+      // Try to get user info, but handle the case if it fails
+      const userInfo = await client.users.info({ user: message.user });
+      assignee = userInfo.user.real_name || userInfo.user.name || "Unknown User";
+    } catch (userError) {
+      console.log(`Couldn't retrieve user info: ${userError.message}`);
+      // Continue with default assignee
+    }
 
     const parsedDue = parseDueDate(message.text);
     const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
@@ -419,7 +429,7 @@ async function processMessage(event, message, client) {
     const task = {
       name: `Task from Slack: ${message.text.slice(0, 50)}${message.text.length > 50 ? '…' : ''}`,
       description: `Original message: ${message.text}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}`,
-      assignee: user.real_name || user.name,
+      assignee: assignee,
       dueDate: parsedDue || defaultDue,
       priority: 'Medium',
       status: 'Not Started',
