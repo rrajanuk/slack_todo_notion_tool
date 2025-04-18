@@ -266,6 +266,16 @@ async function safeFetchMessage(event) {
       // Only log channel_not_found errors when falling back to bot token
       if (error.data?.error === 'channel_not_found') {
         console.log('[SAFE]', 'fallback to bot token', channel);
+        const authorToken = getUserToken(event.item_user || message.user);
+        if (authorToken && authorToken !== userToken) {
+          try {
+            const ac = new WebClient(authorToken);
+            return await ac.conversations.history({
+              channel: event.item.channel, latest: event.item.ts,
+              inclusive: true, limit: 1
+            });
+          } catch (e) { /* ignore & fall through */ }
+        }
       } else {
         console.log(`User token error: ${error.data?.error || error.message}`);
       }
