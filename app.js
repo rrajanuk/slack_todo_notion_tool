@@ -1,4 +1,5 @@
 require('dotenv').config();
+// Required bot scopes: channels:read, channels:history, channels:join, commands, chat:write, chat:write.public, users:read
 const express = require('express');
 const bodyParser = require('body-parser');
 const crypto = require('crypto');
@@ -49,6 +50,94 @@ async function validateSlackToken(token) {
       details: error.data
     };
   }
+}
+
+// Helper function to build the task creation modal
+function buildTaskModal(initialText) {
+  return {
+    type: 'modal',
+    callback_id: 'create_task_submit',
+    title: {
+      type: 'plain_text',
+      text: 'Create Notion Task'
+    },
+    submit: {
+      type: 'plain_text',
+      text: 'Create Task'
+    },
+    blocks: [
+      {
+        type: 'input',
+        block_id: 'description_block',
+        label: {
+          type: 'plain_text',
+          text: 'Description'
+        },
+        element: {
+          type: 'plain_text_input',
+          action_id: 'description',
+          multiline: true,
+          initial_value: initialText || ''
+        }
+      },
+      {
+        type: 'input',
+        block_id: 'priority_block',
+        label: {
+          type: 'plain_text',
+          text: 'Priority'
+        },
+        element: {
+          type: 'static_select',
+          action_id: 'priority',
+          initial_option: {
+            text: {
+              type: 'plain_text',
+              text: 'Medium'
+            },
+            value: 'Medium'
+          },
+          options: [
+            {
+              text: {
+                type: 'plain_text',
+                text: 'High 🔥'
+              },
+              value: 'High'
+            },
+            {
+              text: {
+                type: 'plain_text',
+                text: 'Medium'
+              },
+              value: 'Medium'
+            },
+            {
+              text: {
+                type: 'plain_text',
+                text: 'Low'
+              },
+              value: 'Low'
+            }
+          ]
+        }
+      },
+      {
+        type: 'input',
+        block_id: 'due_date_block',
+        optional: true,
+        label: {
+          type: 'plain_text',
+          text: 'Due Date'
+        },
+        element: {
+          type: 'datepicker',
+          action_id: 'due_date',
+          initial_date: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+        }
+      }
+    ]
+  };
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -105,7 +194,7 @@ const redirectURI =
 app.get('/slack/install', (_req, res) => {
   const params = new URLSearchParams({
     client_id: process.env.SLACK_CLIENT_ID,
-    scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read',
+    scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read,commands,chat:write,chat:write.public',
     user_scope: 'channels:history,groups:history,im:history,mpim:history,reactions:read,users:read',
     redirect_uri: redirectURI,
     state: crypto.randomBytes(8).toString('hex'),
@@ -241,7 +330,96 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────
-// 7. Message Fetching and Reaction Handling
+// 7. Slack Actions endpoint (Message Actions & Modal Submissions)
+// ──────────────────────────────────────────────────────────────
+app.post('/slack/actions', verifySlackRequest, async (req, res) => {
+  let payload;
+  try {
+    payload = JSON.parse(req.body.payload);
+  } catch (err) {
+    return res.status(400).send('Invalid payload');
+  }
+
+  // Handle message action "Create Notion Task"
+  if (payload.type === 'message_action' && payload.callback_id === 'create_task_action') {
+    console.log('[ACTION] Received create_task_action from user:', payload.user.id);
+    
+    try {
+      // Get the message text from the payload
+      const messageText = payload.message.text || '';
+      
+      // Open a modal with the message text pre-filled
+      await botClient.views.open({
+        trigger_id: payload.trigger_id,
+        view: buildTaskModal(messageText)
+      });
+      
+      console.log('[ACTION] Opened task creation modal for user:', payload.user.id);
+      return res.status(200).send('');
+    } catch (error) {
+      console.error('[ACTION] Error opening modal:', error);
+      return res.status(500).send('Error opening modal');
+    }
+  }
+  
+  // Handle modal submission
+  if (payload.type === 'view_submission' && payload.view.callback_id === 'create_task_submit') {
+    console.log('[MODAL] Received modal submission from user:', payload.user.id);
+    
+    try {
+      // Extract values from the submitted view
+      const description = payload.view.state.values.description_block.description.value || '';
+      const priority = payload.view.state.values.priority_block.priority.selected_option.value;
+      const dueDate = payload.view.state.values.due_date_block.due_date.selected_date;
+      
+      // Default due date to one week from now if not provided
+      const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .split('T')[0];
+      
+      // Create the task object
+      const task = {
+        name: `Task from ${payload.user.name}`,
+        description: description,
+        assignee: payload.user.name,
+        priority: priority,
+        dueDate: dueDate || defaultDue,
+        status: 'Not Started',
+      };
+      
+      console.log('[MODAL] Creating Notion task:', task);
+      
+      // Create the task in Notion
+      await createNotionTask(task);
+      
+      // Send an ephemeral confirmation message to the user
+      await botClient.chat.postEphemeral({
+        channel: payload.user.id,
+        user: payload.user.id,
+        text: "✅ Task created in Notion!"
+      });
+      
+      console.log('[MODAL] Task created and confirmation sent to user:', payload.user.id);
+      
+      // Close the modal
+      return res.status(200).send('');
+    } catch (error) {
+      console.error('[MODAL] Error creating task:', error);
+      return res.status(500).json({
+        response_action: 'errors',
+        errors: {
+          description_block: 'Error creating task. Please try again.'
+        }
+      });
+    }
+  }
+  
+  // Default response for unhandled actions
+  return res.status(200).send('');
+});
+
+// ──────────────────────────────────────────────────────────────
+// 8. Message Fetching and Reaction Handling
 // ──────────────────────────────────────────────────────────────
 // Helper function to safely fetch message with fallback to bot token if needed
 async function safeFetchMessage(event) {
@@ -412,7 +590,7 @@ async function processMessage(event, message, client) {
 }
 
 // ──────────────────────────────────────────────────────────────
-// 8. Root health‑check & server start
+// 9. Root health‑check & server start
 // ──────────────────────────────────────────────────────────────
 app.get('/', (_req, res) => res.send('Slack‑Notion Integration Bot is running!'));
 
