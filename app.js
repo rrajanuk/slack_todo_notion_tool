@@ -125,13 +125,24 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
   }
 
   if (type === 'event_callback' && event?.type === 'reaction_added') {
-    // Only process the event if it's a "wonder-woman" reaction from an authorized user
-    if (event.reaction === 'wonder-woman' && getUserToken(event.user)) {
-      console.log('Processing wonder-woman reaction from authorized user:', event.user);
-      handleReactionAdded(event).catch(console.error);
-    } else {
-      console.log('Ignoring reaction - not wonder-woman or unauthorized user:', event.reaction, event.user);
+    // Check reaction type first
+    if (event.reaction !== 'wonder-woman') {
+      console.log(`❌ Ignoring reaction - Expected "wonder-woman" but received "${event.reaction}" from user ${event.user}`);
+      return res.sendStatus(200);
     }
+
+    // Then check if user is authorized
+    const isAuthorizedUser = getUserToken(event.user);
+    if (!isAuthorizedUser) {
+      console.log(`❌ Ignoring reaction - Unauthorized user ${event.user} used the correct "wonder-woman" emoji`);
+      return res.sendStatus(200);
+    }
+
+    // If we get here, both conditions are met
+    console.log(`✅ Processing "wonder-woman" reaction from authorized user: ${event.user}`);
+    handleReactionAdded(event).catch(error => {
+      console.error('Error processing reaction:', error);
+    });
   }
 
   res.sendStatus(200);
