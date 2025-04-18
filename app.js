@@ -6,10 +6,13 @@ const axios = require('axios');
 const { WebClient } = require('@slack/web-api');
 const { createNotionTask } = require('./notion');
 const { parseDueDate } = require('./dateParser');
-const { saveUserToken, getUserToken } = require('./tokenStore');
+const { connectDB, saveUserToken, getUserToken } = require('./db');
 
 const app = express();
 const port = process.env.PORT || 3000;
+
+// Connect to Postgres DB when app starts
+connectDB().catch(console.error);
 
 // ──────────────────────────────────────────────────────────────
 // 1. Capture the raw body so we can validate Slack signatures
