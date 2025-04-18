@@ -22,10 +22,7 @@ async function validateSlackToken(token) {
   if (!token) return { valid: false, reason: 'No token provided' };
   
   try {
-    // Create a temporary client with this token
     const testClient = new WebClient(token);
-    
-    // Call auth.test to validate the token
     const authResult = await testClient.auth.test();
     
     if (!authResult.ok) {
@@ -36,7 +33,6 @@ async function validateSlackToken(token) {
       };
     }
     
-    // Token is valid, return user info
     return {
       valid: true,
       user_id: authResult.user_id,
@@ -122,7 +118,6 @@ app.get('/slack/oauth_redirect', async (req, res) => {
   
   try {
     const redirectURI = "https://fathomless-falls-52774-b4a9a959700b.herokuapp.com/slack/oauth_redirect";
-    
     const result = await botClient.oauth.v2.access({
       client_id: process.env.SLACK_CLIENT_ID,
       client_secret: process.env.SLACK_CLIENT_SECRET,
@@ -130,28 +125,16 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       redirect_uri: redirectURI
     });
 
-    console.log('OAuth response:', JSON.stringify(result, null, 2));
-
-    // Check if we have a valid response
     if (!result.ok) {
       console.error('Slack OAuth error:', result.error);
       return res.status(400).send(`Authentication failed: ${result.error}`);
     }
 
-    // Check for user token in the response
     if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
-      // Validate the user token before storing
       const userTokenValidation = await validateSlackToken(result.authed_user.access_token);
-      console.log('User token validation result:', userTokenValidation);
       
       if (userTokenValidation.valid) {
-        // Store the validated user token
-        console.log(`Saving validated user token for user ${result.authed_user.id}`);
         await saveUserToken(result.authed_user.id, result.authed_user.access_token);
-        
-        // Log information about the token and scopes
-        console.log(`User token scopes: ${userTokenValidation.scopes.join(', ')}`);
-        
         return res.send(`
           <html>
             <head><title>Authentication Successful</title></head>
@@ -169,17 +152,11 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       }
     }
     
-    // If user token validation failed or not available, try workspace token
     if (result.access_token) {
-      // Validate the workspace token
       const workspaceTokenValidation = await validateSlackToken(result.access_token);
-      console.log('Workspace token validation result:', workspaceTokenValidation);
       
       if (workspaceTokenValidation.valid && result.authed_user && result.authed_user.id) {
-        // Store the validated workspace token as a fallback
-        console.log(`Saving validated workspace token for user ${result.authed_user.id}`);
         await saveUserToken(result.authed_user.id, result.access_token);
-        
         return res.send(`
           <html>
             <head><title>Authentication Partially Successful</title></head>
@@ -195,7 +172,6 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       }
     }
     
-    // If we got here, no valid tokens were found
     console.error('No valid tokens found in the response');
     return res.status(400).send(`
       <html>
@@ -282,9 +258,6 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 // 7. Reaction handler
 // ──────────────────────────────────────────────────────────────
 async function handleReactionAdded(event) {
-  console.log('Processing reaction with details:', event);
-
-  // Get user token
   const userToken = await getUserToken(event.user);
   
   if (!userToken) {
@@ -292,7 +265,6 @@ async function handleReactionAdded(event) {
     return;
   }
   
-  // Validate the token first
   const tokenValidation = await validateSlackToken(userToken);
   if (!tokenValidation.valid) {
     console.log(`Invalid token for user ${event.user}: ${tokenValidation.reason}`);
@@ -300,19 +272,10 @@ async function handleReactionAdded(event) {
     return;
   }
   
-  console.log(`Found valid token for user ${event.user}, attempting to process reaction...`);
-  
-  // Use validated user token to create client
   const userClient = new WebClient(userToken);
   let message = null;
   
   try {
-    console.log(`Using validated token for user ${event.user} to access message history`);
-    
-    // Log channel details to help debug
-    console.log(`Channel ID: ${event.item.channel}, Message timestamp: ${event.item.ts}`);
-    
-    // Try to get the message
     const historyResult = await userClient.conversations.history({
       channel: event.item.channel,
       latest: event.item.ts,
@@ -320,30 +283,18 @@ async function handleReactionAdded(event) {
       limit: 1,
     });
     
-    console.log(`History API response status: ${historyResult.ok ? 'success' : 'failed'}`);
-    
     if (historyResult.messages && historyResult.messages.length > 0) {
       message = historyResult.messages[0];
-      console.log(`Successfully retrieved message: "${message.text?.substring(0, 50)}..."`);
-      
       return await processMessage(event, message, userClient);
     } else {
-      console.log(`No message found in the response, messages array length: ${historyResult.messages?.length || 0}`);
-      
-      // Check if the user is in the channel
       try {
         const channelInfo = await userClient.conversations.info({ channel: event.item.channel });
-        console.log(`Channel ${event.item.channel} exists: ${channelInfo.ok}`);
-        
-        // Check if user is a member of the channel
         const membersList = await userClient.conversations.members({ 
           channel: event.item.channel,
-          limit: 1000 // Adjust as needed
+          limit: 1000
         });
         
         const isMember = membersList.members.includes(event.user);
-        console.log(`User ${event.user} is${isMember ? '' : ' not'} a member of the channel ${event.item.channel}`);
-        
         if (!isMember) {
           console.log(`User needs to join the channel to access messages`);
         }
@@ -353,9 +304,6 @@ async function handleReactionAdded(event) {
     }
   } catch (error) {
     console.error(`Error using user token:`, error);
-    console.log(`Error code: ${error.code}, Error data:`, error.data);
-    
-    // Handle specific error cases
     if (error.data?.error === 'invalid_auth' || error.data?.error === 'token_expired') {
       console.log(`Invalid or expired token for user ${event.user}. User should reinstall the app.`);
     }
@@ -369,7 +317,6 @@ async function handleReactionAdded(event) {
     }
   }
   
-  // At this point, we failed to process with user token
   console.log('Could not process message. User may need to reinstall the app with proper permissions or join the channel.');
 }
 
@@ -409,16 +356,13 @@ async function createMinimalTask(event, client) {
 // Helper function to process a message and create a Notion task
 async function processMessage(event, message, client) {
   try {
-    // Default assignee value in case we can't get user info
     let assignee = "Unknown User";
     
     try {
-      // Try to get user info, but handle the case if it fails
       const userInfo = await client.users.info({ user: message.user });
       assignee = userInfo.user.real_name || userInfo.user.name || "Unknown User";
     } catch (userError) {
       console.log(`Couldn't retrieve user info: ${userError.message}`);
-      // Continue with default assignee
     }
 
     const parsedDue = parseDueDate(message.text);
@@ -435,11 +379,9 @@ async function processMessage(event, message, client) {
       status: 'Not Started',
     };
 
-    console.log('Creating Notion task:', task);
     return await createNotionTask(task);
   } catch (error) {
     console.error('Error processing full message:', error);
-    // If we fail to process the full message, fall back to minimal task
     return await createMinimalTask(event, client);
   }
 }
