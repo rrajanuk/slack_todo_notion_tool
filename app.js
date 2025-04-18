@@ -593,11 +593,11 @@ async function handleReactionAdded(event) {
     }
   }
   
-  // Continue with existing behavior (for backwards compatibility)
+  // Attempt to fetch the message
   const fetchResult = await safeFetchMessage(event);
   
   if (!fetchResult) {
-    console.log('Failed to fetch message for reaction event.');
+    console.log('Failed to fetch message for reaction event, but sending prompt to open modal.');
     return;
   }
   
