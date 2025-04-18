@@ -1,5 +1,5 @@
 require('dotenv').config();
-// Required bot scopes: channels:read, channels:history, channels:join, commands, chat:write, chat:write.public, users:read
+// Required bot scopes: channels:read, channels:history, channels:join, commands, chat:write, chat:write.public, users:read, reactions:read
 const express = require('express');
 const bodyParser = require('body-parser');
 const crypto = require('crypto');
@@ -362,6 +362,41 @@ app.post('/slack/actions', verifySlackRequest, async (req, res) => {
     }
   }
   
+  // Handle block actions from the Wonder-Woman reaction button
+  if (payload.type === 'block_actions' && payload.actions && payload.actions.length > 0) {
+    const action = payload.actions[0];
+    
+    if (action.action_id === 'open_task_modal_ww') {
+      console.log('[WW] Handling button click from user:', payload.user.id);
+      
+      try {
+        // Parse the value to get channel and timestamp
+        const valueData = JSON.parse(action.value);
+        const { channel, ts } = valueData;
+        
+        // Fetch the message text
+        const fetchResult = await safeFetchMessage({ item: { channel, ts } });
+        
+        if (!fetchResult || !fetchResult.message) {
+          console.error('[WW] Failed to fetch message for modal');
+          return res.status(200).send('');
+        }
+        
+        // Open the modal with the message text pre-filled
+        await botClient.views.open({
+          trigger_id: payload.trigger_id,
+          view: buildTaskModal(fetchResult.message.text || '')
+        });
+        
+        console.log('[WW] opened modal for user:', payload.user.id);
+        return res.status(200).send('');
+      } catch (error) {
+        console.error('[WW] Error opening modal from button:', error);
+        return res.status(200).send('');
+      }
+    }
+  }
+  
   // Handle modal submission
   if (payload.type === 'view_submission' && payload.view.callback_id === 'create_task_submit') {
     console.log('[MODAL] Received modal submission from user:', payload.user.id);
@@ -512,6 +547,53 @@ async function safeFetchMessage(event) {
 
 // Handle reaction added event
 async function handleReactionAdded(event) {
+  // Send an ephemeral message with a button for wonder-woman reactions
+  if (event.reaction === 'wonder-woman') {
+    try {
+      // Prepare the message with button
+      const channelId = event.item.channel;
+      const messageInfo = JSON.stringify({ 
+        channel: event.item.channel, 
+        ts: event.item.ts 
+      });
+      
+      await botClient.chat.postEphemeral({
+        channel: channelId,
+        user: event.user,
+        blocks: [
+          {
+            type: "section",
+            text: {
+              type: "mrkdwn",
+              text: "You added a Wonder-Woman reaction. Create a task in Notion?"
+            }
+          },
+          {
+            type: "actions",
+            elements: [
+              {
+                type: "button",
+                text: {
+                  type: "plain_text",
+                  text: "Open Task Modal",
+                  emoji: true
+                },
+                action_id: "open_task_modal_ww",
+                value: messageInfo,
+                style: "primary"
+              }
+            ]
+          }
+        ]
+      });
+      
+      console.log('[WW] sent button to user:', event.user, 'for channel:', channelId);
+    } catch (error) {
+      console.error('[WW] Error sending ephemeral message:', error);
+    }
+  }
+  
+  // Continue with existing behavior (for backwards compatibility)
   const fetchResult = await safeFetchMessage(event);
   
   if (!fetchResult) {
