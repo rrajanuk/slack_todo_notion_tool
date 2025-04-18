@@ -30,7 +30,7 @@ async function initializeDatabase() {
       await pool.query(`
         INSERT INTO user_tokens (user_id, token)
         VALUES ($1, $2)
-        ON CONFLICT (user_id) DO NOTHING
+        ON CONFLICT (user_id) DO UPDATE SET token = $2, updated_at = CURRENT_TIMESTAMP
       `, [user.userId, user.token]);
     }
 

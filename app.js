@@ -97,14 +97,23 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       return res.status(400).send(`Authentication failed: ${result.error}`);
     }
 
-    // Save the bot token if we got one
-    if (result.access_token && result.authed_user && result.authed_user.id) {
-      saveUserToken(result.authed_user.id, result.access_token);
-      return res.send('Authentication successful! You can now close this window.');
-    } else {
-      console.error('Invalid OAuth response:', result);
-      return res.status(400).send('Authentication failed: Invalid response format');
+    // Check for token in the response
+    if (result.authed_user && result.authed_user.id) {
+      // Prefer user token if available (from user_scopes), otherwise use the bot token
+      const tokenToStore = (result.authed_user.access_token) ? 
+                          result.authed_user.access_token : 
+                          result.access_token;
+      
+      if (tokenToStore) {
+        console.log(`Saving token for user ${result.authed_user.id} (${result.authed_user.access_token ? 'user token' : 'bot token'})`);
+        await saveUserToken(result.authed_user.id, tokenToStore);
+        return res.send('Authentication successful! You can now close this window.');
+      }
     }
+    
+    // If we got here, something is wrong with the response format
+    console.error('Invalid OAuth response:', result);
+    return res.status(400).send('Authentication failed: Invalid response format');
   } catch (error) {
     console.error('OAuth error details:', error);
     res.status(500).send(`Authentication error: ${error.message}`);
