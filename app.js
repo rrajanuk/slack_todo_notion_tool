@@ -215,31 +215,17 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
   }
 
   if (type === 'event_callback') {
-    // Log detailed information about all incoming events
-    console.log('Event received:', {
-      event_type: event?.type,
-      event_user: event?.user,
-      event_source: req.body.event_context || 'unknown',
-      channel_type: event?.item?.channel?.startsWith('D') ? 'DM' : 
-                  event?.item?.channel?.startsWith('C') ? 'public channel' : 'unknown',
-      item: event?.item,
-      authorizations: req.body.authorizations
-    });
-
+    
     if (event?.type === 'reaction_added') {
       // Check reaction type first
       if (event.reaction !== 'wonder-woman') {
-        console.log(`❌ Ignoring reaction - Expected "wonder-woman" but received "${event.reaction}" from user ${event.user}`);
         return res.sendStatus(200);
       }
-
       // Then check if user is authorized
       const userToken = getUserToken(event.user);
       if (!userToken) {
-        console.log(`❌ Ignoring reaction - Unauthorized user ${event.user} used the correct "wonder-woman" emoji`);
         return res.sendStatus(200);
       }
-
       // If we get here, both conditions are met
       console.log(`✅ Processing "wonder-woman" reaction from authorized user: ${event.user}`);
       

@@ -76,8 +76,32 @@ async function getUserToken(userId) {
   }
 }
 
+async function userExists(userId) {
+  if (!userId) {
+    console.error('userExists called with null or undefined userId');
+    return false;
+  }
+  
+  try {
+    console.log(`Checking existence for user: ${userId}`);
+    const result = await pool.query('SELECT 1 FROM user_tokens WHERE user_id = $1', [userId]);
+    
+    if (result.rows.length > 0) {
+      console.log(`User ${userId} exists in the database.`);
+      return true;
+    } else {
+      console.log(`User ${userId} does not exist in the database.`);
+      return false;
+    }
+  } catch (error) {
+    console.error(`Database error while checking user existence for user ${userId}:`, error);
+    return false;
+  }
+}
+
 module.exports = {
   connectDB,
   saveUserToken,
-  getUserToken
+  getUserToken,
+  userExists
 }; 
