@@ -224,6 +224,23 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       
       if (userTokenValidation.valid) {
         await saveUserToken(result.authed_user.id, result.authed_user.access_token);
+        if (result.access_token) {
+          const workspaceTokenValidation = await validateSlackToken(result.access_token);
+          if (workspaceTokenValidation.valid) {
+            return res.send(`
+              <html>
+                <head><title>Authentication Fully Successful</title></head>
+                <body>
+                  <h1>Authentication Fully Successful!</h1>
+                  <p>Both user and workspace tokens have been validated and saved. You can now use the wonder-woman reaction to create tasks.</p>
+                  <p>Token types: User token, Workspace token</p>
+                  <p>Scopes: ${userTokenValidation.scopes.join(', ')}, ${workspaceTokenValidation.scopes.join(', ')}</p>
+                  <p>You can close this window now.</p>
+                </body>
+              </html>
+            `);
+          }
+        }
         return res.send(`
           <html>
             <head><title>Authentication Successful</title></head>

@@ -13,11 +13,30 @@ const notion = new Client({
  */
 async function findPersonDatabase(personName) {
   try {
-    // Query the main database to find an entry with the person's name
+    // First, get the database schema to check the actual property name for 'Name'
+    const databaseInfo = await notion.databases.retrieve({
+      database_id: process.env.NOTION_DATABASE_ID,
+    });
+    
+    console.log('Database properties:', Object.keys(databaseInfo.properties));
+    
+    // Find the title property (which is typically named 'Name' but could be something else)
+    const titleProperty = Object.keys(databaseInfo.properties).find(key => 
+      databaseInfo.properties[key].type === 'title'
+    );
+    
+    if (!titleProperty) {
+      console.error('Could not find the title property in the database');
+      throw new Error('Database schema error: No title property found');
+    }
+    
+    console.log(`Using title property: "${titleProperty}" instead of "Name"`);
+    
+    // Query using the correct title property name
     const response = await notion.databases.query({
       database_id: process.env.NOTION_DATABASE_ID,
       filter: {
-        property: 'Name',
+        property: titleProperty,
         title: {
           equals: personName
         }
@@ -30,6 +49,10 @@ async function findPersonDatabase(personName) {
     return null;
   } catch (error) {
     console.error('Error finding person database:', error);
+    console.error('Error details:', error.message);
+    if (error.code === 'validation_error') {
+      console.error('This is likely due to a mismatch between property names in your code and the actual Notion database schema.');
+    }
     throw error;
   }
 }
@@ -41,27 +64,47 @@ async function findPersonDatabase(personName) {
  */
 async function createPersonDatabase(personName) {
   try {
+    // Get the database schema to find the title property
+    const databaseInfo = await notion.databases.retrieve({
+      database_id: process.env.NOTION_DATABASE_ID,
+    });
+    
+    // Find the title property name
+    const titleProperty = Object.keys(databaseInfo.properties).find(key => 
+      databaseInfo.properties[key].type === 'title'
+    );
+    
+    if (!titleProperty) {
+      throw new Error('Database schema error: No title property found');
+    }
+    
+    // Create properties object with the correct title property name
+    const properties = {};
+    properties[titleProperty] = {
+      title: [
+        {
+          text: {
+            content: personName,
+          },
+        },
+      ],
+    };
+    
+    // Add Status property if it exists in the database
+    if (databaseInfo.properties['Status']) {
+      properties['Status'] = {
+        select: {
+          name: 'Active',
+        },
+      };
+    }
+    
     // Create a new page in the main database with the person's name
     const response = await notion.pages.create({
       parent: {
         database_id: process.env.NOTION_DATABASE_ID,
       },
-      properties: {
-        Name: {
-          title: [
-            {
-              text: {
-                content: personName,
-              },
-            },
-          ],
-        },
-        Status: {
-          select: {
-            name: 'Active',
-          },
-        },
-      },
+      properties: properties,
       // Create a child database for tasks
       children: [
         {
@@ -150,6 +193,7 @@ async function createPersonDatabase(personName) {
     };
   } catch (error) {
     console.error('Error creating person database:', error);
+    console.error('Error details:', error.message);
     throw error;
   }
 }
@@ -162,51 +206,83 @@ async function createPersonDatabase(personName) {
  */
 async function addTaskToPersonDatabase(tasksDatabaseId, task) {
   try {
+    // First, get the database schema to check the actual property names
+    const databaseInfo = await notion.databases.retrieve({
+      database_id: tasksDatabaseId,
+    });
+    
+    console.log('Task database properties:', Object.keys(databaseInfo.properties));
+    
+    // Find the title property (should be 'Task Name')
+    const titleProperty = Object.keys(databaseInfo.properties).find(key => 
+      databaseInfo.properties[key].type === 'title'
+    );
+    
+    if (!titleProperty) {
+      throw new Error('Task database schema error: No title property found');
+    }
+    
+    // Create properties object using the correct property names
+    const properties = {};
+    properties[titleProperty] = {
+      title: [
+        {
+          text: {
+            content: task.name,
+          },
+        },
+      ],
+    };
+    
+    // Add other properties if they exist
+    if (databaseInfo.properties['Description']) {
+      properties['Description'] = {
+        rich_text: [
+          {
+            text: {
+              content: task.description,
+            },
+          },
+        ],
+      };
+    }
+    
+    if (databaseInfo.properties['Due Date']) {
+      properties['Due Date'] = {
+        date: {
+          start: task.dueDate,
+        },
+      };
+    }
+    
+    if (databaseInfo.properties['Priority']) {
+      properties['Priority'] = {
+        select: {
+          name: task.priority,
+        },
+      };
+    }
+    
+    if (databaseInfo.properties['Status']) {
+      properties['Status'] = {
+        select: {
+          name: task.status || 'Not Started',
+        },
+      };
+    }
+    
     const response = await notion.pages.create({
       parent: {
         database_id: tasksDatabaseId,
       },
-      properties: {
-        'Task Name': {
-          title: [
-            {
-              text: {
-                content: task.name,
-              },
-            },
-          ],
-        },
-        'Description': {
-          rich_text: [
-            {
-              text: {
-                content: task.description,
-              },
-            },
-          ],
-        },
-        'Due Date': {
-          date: {
-            start: task.dueDate,
-          },
-        },
-        'Priority': {
-          select: {
-            name: task.priority,
-          },
-        },
-        'Status': {
-          select: {
-            name: task.status || 'Not Started',
-          },
-        },
-      },
+      properties: properties,
     });
 
-    console.log('Task created in person database:', response);
+    console.log('Task created in person database:', response.id);
     return response;
   } catch (error) {
     console.error('Error creating task in person database:', error);
+    console.error('Error details:', error.message);
     throw error;
   }
 }
@@ -218,36 +294,55 @@ async function addTaskToPersonDatabase(tasksDatabaseId, task) {
  */
 async function createNotionTask(task) {
   try {
+    // Make sure we have an assignee
+    const personName = task.assignee || 'Unassigned';
+    console.log(`Creating task for: ${personName}`);
+    
     // First try to find the person's database
-    const personName = task.assignee;
-    const existingEntry = await findPersonDatabase(personName);
+    let existingEntry = null;
+    try {
+      existingEntry = await findPersonDatabase(personName);
+    } catch (error) {
+      console.error('Error finding person database, will try to create new one:', error.message);
+    }
     
     if (existingEntry) {
+      console.log(`Found existing entry for ${personName}, ID: ${existingEntry.id}`);
       // Get the tasks database ID from the existing entry
-      const blocks = await notion.blocks.children.list({
-        block_id: existingEntry.id,
-      });
+      try {
+        const blocks = await notion.blocks.children.list({
+          block_id: existingEntry.id,
+        });
 
-      const childDatabaseBlock = blocks.results.find(block => 
-        block.type === 'child_database'
-      );
+        const childDatabaseBlock = blocks.results.find(block => 
+          block.type === 'child_database'
+        );
 
-      if (childDatabaseBlock) {
-        // Add the task to the person's database
-        return await addTaskToPersonDatabase(childDatabaseBlock.id, task);
+        if (childDatabaseBlock) {
+          console.log(`Found child database for ${personName}, ID: ${childDatabaseBlock.id}`);
+          // Add the task to the person's database
+          return await addTaskToPersonDatabase(childDatabaseBlock.id, task);
+        } else {
+          console.log(`No child database found for ${personName}, creating new one`);
+        }
+      } catch (error) {
+        console.error('Error getting child blocks, will create new database:', error.message);
       }
     }
     
-    // If no existing entry or no child database, create a new one
+    // If we get here, we need to create a new person entry and task database
+    console.log(`Creating new database for ${personName}`);
     const { personPageId, tasksDatabaseId } = await createPersonDatabase(personName);
     
     if (tasksDatabaseId) {
+      console.log(`Created new task database for ${personName}, ID: ${tasksDatabaseId}`);
       return await addTaskToPersonDatabase(tasksDatabaseId, task);
     } else {
       throw new Error('Failed to create task database for ' + personName);
     }
   } catch (error) {
     console.error('Error creating Notion task:', error);
+    console.error('Error details:', error.message);
     throw error;
   }
 }
