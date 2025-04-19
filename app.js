@@ -628,6 +628,9 @@ async function handleReactionAdded(event) {
   
   console.log(`[DEBUG] Wonder-Woman reaction detected from user: ${event.user}`);
   
+  // Flag to track if task was successfully created
+  let taskCreated = false;
+  
   // Check if user is authorized (has a valid token)
   const userToken = await getUserToken(event.user);
   if (!userToken) {
@@ -665,6 +668,13 @@ async function handleReactionAdded(event) {
       });
     } catch (error) {
       console.error('[ERROR] Failed to send auth message:', error.message);
+      if (error.data?.error === 'channel_not_found') {
+        console.error('[ERROR] Slack channel not found:', event.item.channel);
+      } else if (error.data?.error === 'not_in_channel') {
+        console.error('[ERROR] Bot not in Slack channel:', event.item.channel);
+      } else {
+        console.error('[ERROR] Unexpected Slack API error:', error.message);
+      }
     }
     return;
   }
@@ -704,6 +714,17 @@ async function handleReactionAdded(event) {
       console.error(`[ERROR] Failed to fetch message: ${fetchError.message}`);
       messageError = fetchError.message;
       
+      // Improve error logging for Slack API errors
+      if (fetchError.data?.error === 'channel_not_found') {
+        console.error('[ERROR] Slack channel not found:', event.item.channel);
+      } else if (fetchError.data?.error === 'not_in_channel') {
+        console.error('[ERROR] User not in channel:', event.item.channel);
+      } else if (fetchError.data?.error === 'missing_scope') {
+        console.error('[ERROR] Missing required Slack scope for user token:', fetchError.data?.needed);
+      } else {
+        console.error('[ERROR] Unexpected Slack API error:', fetchError.message);
+      }
+      
       // Try with bot token as fallback for public channels
       if (event.item.channel.startsWith('C')) {
         try {
@@ -714,6 +735,9 @@ async function handleReactionAdded(event) {
             await botClient.conversations.join({ channel: event.item.channel });
           } catch (joinError) {
             console.log(`[DEBUG] Join attempt result: ${joinError.message}`);
+            if (joinError.data?.error) {
+              console.error('[ERROR] Failed to join channel:', joinError.data.error);
+            }
           }
           
           const botResult = await botClient.conversations.history({
@@ -729,6 +753,9 @@ async function handleReactionAdded(event) {
           }
         } catch (botFetchError) {
           console.error(`[ERROR] Bot token fallback also failed: ${botFetchError.message}`);
+          if (botFetchError.data?.error) {
+            console.error('[ERROR] Bot token error type:', botFetchError.data.error);
+          }
         }
       }
     }
@@ -750,6 +777,7 @@ async function handleReactionAdded(event) {
         dueDate: formattedDueDate,
         priority: 'Medium',
         status: 'Not Started',
+        userId: event.user, // Pass the user ID for database lookup
       };
       
       console.log(`[DEBUG] Creating Notion task with message content`);
@@ -757,13 +785,25 @@ async function handleReactionAdded(event) {
       try {
         // Create the task in Notion using the user's personal database
         await createNotionTask(task);
+        taskCreated = true; // Set flag to indicate task was created
         
-        // Send confirmation message
-        await botClient.chat.postEphemeral({
-          channel: event.item.channel,
-          user: event.user,
-          text: `✅ Task successfully created in your Notion database!\n*Name:* ${task.name}\n*Due Date:* ${task.dueDate}`,
-        });
+        // Only attempt to send confirmation if task was created
+        try {
+          await botClient.chat.postEphemeral({
+            channel: event.item.channel,
+            user: event.user,
+            text: `✅ Task successfully created in your Notion database!\n*Name:* ${task.name}\n*Due Date:* ${task.dueDate}`,
+          });
+          console.log(`[DEBUG] Task creation confirmation sent to user ${userName}`);
+        } catch (confirmError) {
+          // Only log the error but don't fail the overall process
+          console.error('[ERROR] Failed to send confirmation message:', confirmError.message);
+          if (confirmError.data?.error === 'channel_not_found') {
+            console.error('[ERROR] Channel not found when sending confirmation:', event.item.channel);
+          } else {
+            console.error('[ERROR] Unexpected Slack API error:', confirmError.message);
+          }
+        }
         
         console.log(`[DEBUG] Task created successfully for user ${userName}`);
       } catch (notionError) {
@@ -778,64 +818,81 @@ async function handleReactionAdded(event) {
           errorMessage = "There was an issue with the task data. The system will attempt to fix this automatically.";
         }
         
-        // Send error message to user
+        // Only attempt to send error message if task wasn't created
+        if (!taskCreated) {
+          try {
+            await botClient.chat.postEphemeral({
+              channel: event.item.channel,
+              user: event.user,
+              text: `⚠️ ${errorMessage}\nPlease try again or contact an administrator if the issue persists.`
+            });
+          } catch (notionErrMsgError) {
+            console.error('[ERROR] Failed to send Notion error message:', notionErrMsgError.message);
+          }
+        }
+      }
+    } else if (!taskCreated) {
+      // Message fetch failed AND no task was created, send an ephemeral message to collect task details manually
+      console.log(`[DEBUG] Message fetch failed, sending ephemeral message to collect task details`);
+      
+      try {
         await botClient.chat.postEphemeral({
           channel: event.item.channel,
           user: event.user,
-          text: `⚠️ ${errorMessage}\nPlease try again or contact an administrator if the issue persists.`
-        });
-      }
-    } else {
-      // Message fetch failed, send an ephemeral message to collect task details manually
-      console.log(`[DEBUG] Message fetch failed, sending ephemeral message to collect task details`);
-      
-      await botClient.chat.postEphemeral({
-        channel: event.item.channel,
-        user: event.user,
-        text: `I couldn't fetch the original message (Error: ${messageError || "Unknown error"}). Would you like to create a task manually?`,
-        blocks: [
-          {
-            type: "section",
-            text: {
-              type: "mrkdwn",
-              text: `⚠️ *Unable to fetch message content*\nI couldn't access the original message. Would you like to create a task manually?`
-            }
-          },
-          {
-            type: "actions",
-            block_id: "manual_task_actions",
-            elements: [
-              {
-                type: "button",
-                text: {
-                  type: "plain_text",
-                  text: "Create Task Manually"
-                },
-                action_id: "open_task_modal_ww",
-                value: JSON.stringify({ 
-                  channel: event.item.channel, 
-                  ts: event.item.ts,
-                  error: messageError || "Unknown error"
-                }),
-                style: "primary"
+          text: `I couldn't fetch the original message (Error: ${messageError || "Unknown error"}). Would you like to create a task manually?`,
+          blocks: [
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `⚠️ *Unable to fetch message content*\nI couldn't access the original message. Would you like to create a task manually?`
               }
-            ]
-          }
-        ]
-      });
+            },
+            {
+              type: "actions",
+              block_id: "manual_task_actions",
+              elements: [
+                {
+                  type: "button",
+                  text: {
+                    type: "plain_text",
+                    text: "Create Task Manually"
+                  },
+                  action_id: "open_task_modal_ww",
+                  value: JSON.stringify({ 
+                    channel: event.item.channel, 
+                    ts: event.item.ts,
+                    error: messageError || "Unknown error"
+                  }),
+                  style: "primary"
+                }
+              ]
+            }
+          ]
+        });
+      } catch (ephemeralError) {
+        console.error('[ERROR] Failed to send manual task creation prompt:', ephemeralError.message);
+        if (ephemeralError.data?.error === 'channel_not_found') {
+          console.error('[ERROR] Channel not found when sending manual prompt:', event.item.channel);
+        } else {
+          console.error('[ERROR] Unexpected Slack API error:', ephemeralError.message);
+        }
+      }
     }
   } catch (error) {
     console.error(`[ERROR] Unexpected error in handleReactionAdded: ${error.message}`);
     
-    // Send a generic error message to the user
-    try {
-      await botClient.chat.postEphemeral({
-        channel: event.item.channel,
-        user: event.user,
-        text: `❌ An unexpected error occurred: ${error.message}\nPlease try again or contact an administrator.`
-      });
-    } catch (msgError) {
-      console.error(`[ERROR] Failed to send error message: ${msgError.message}`);
+    // Send a generic error message to the user only if task wasn't created
+    if (!taskCreated) {
+      try {
+        await botClient.chat.postEphemeral({
+          channel: event.item.channel,
+          user: event.user,
+          text: `❌ An unexpected error occurred: ${error.message}\nPlease try again or contact an administrator.`
+        });
+      } catch (msgError) {
+        console.error(`[ERROR] Failed to send error message: ${msgError.message}`);
+      }
     }
   }
 }
