@@ -15,6 +15,56 @@ const port = process.env.PORT || 3000;
 // Connect to Postgres DB when app starts
 connectDB().catch(console.error);
 
+// Simple in-memory cache to prevent duplicate event processing
+const recentEvents = new Map();
+const EVENT_CACHE_TTL = 5 * 60 * 1000; // 5 minutes TTL for cached events (increased from 60 seconds)
+
+// Helper function to generate a unique key for an event
+function getEventKey(event) {
+  const key = `${event.user}_${event.item.channel}_${event.item.ts}_${event.reaction}`;
+  return key;
+}
+
+// Helper function to check if we've recently processed this event
+function isDuplicateEvent(event) {
+  const eventKey = getEventKey(event);
+  const cachedTime = recentEvents.get(eventKey);
+  
+  if (cachedTime) {
+    const ageMs = Date.now() - cachedTime;
+    console.log(`[DEBUG] Found cached event: ${eventKey}, age: ${(ageMs/1000).toFixed(1)} seconds`);
+    
+    if (ageMs < EVENT_CACHE_TTL) {
+      console.log(`[DEBUG] Detected duplicate event: ${eventKey}, within TTL window of ${EVENT_CACHE_TTL/1000} seconds`);
+      return true;
+    } else {
+      console.log(`[DEBUG] Event found but expired (older than ${EVENT_CACHE_TTL/1000} seconds), treating as new`);
+    }
+  }
+  
+  // Store this event in the cache
+  recentEvents.set(eventKey, Date.now());
+  console.log(`[DEBUG] Stored new event in cache: ${eventKey}, cache size: ${recentEvents.size}`);
+  
+  // Clean up old entries periodically
+  if (recentEvents.size > 500) { // Reduced threshold to clean up more frequently
+    console.log(`[DEBUG] Cache size threshold reached (${recentEvents.size} > 500), cleaning up old entries`);
+    const now = Date.now();
+    let cleanedCount = 0;
+    
+    for (const [key, timestamp] of recentEvents.entries()) {
+      if ((now - timestamp) > EVENT_CACHE_TTL) {
+        recentEvents.delete(key);
+        cleanedCount++;
+      }
+    }
+    
+    console.log(`[DEBUG] Cleaned up ${cleanedCount} expired entries from cache, new size: ${recentEvents.size}`);
+  }
+  
+  return false;
+}
+
 // ──────────────────────────────────────────────────────────────
 // 1. Helper functions
 // ──────────────────────────────────────────────────────────────
@@ -641,6 +691,12 @@ async function handleReactionAdded(event) {
   // Only process "wonder-woman" reactions
   if (event.reaction !== 'wonder-woman') {
     console.log(`[DEBUG] Ignoring non-wonder-woman reaction: ${event.reaction}`);
+    return;
+  }
+  
+  // Check if this is a duplicate event we've processed recently
+  if (isDuplicateEvent(event)) {
+    console.log(`[DEBUG] Skipping duplicate wonder-woman reaction from user ${event.user}`);
     return;
   }
   
