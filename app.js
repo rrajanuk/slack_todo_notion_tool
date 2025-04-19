@@ -546,7 +546,7 @@ app.post('/slack/actions', verifySlackRequest, async (req, res) => {
       console.log('[MODAL] Creating Notion task:', task);
       
       // Create the task in Notion
-      await createNotionTask(task);
+      await createNotionTask(payload.user.name, task, payload.user.id);
       
       // Send an ephemeral confirmation message to the user
       await botClient.chat.postEphemeral({
@@ -818,7 +818,7 @@ async function handleReactionAdded(event) {
       
       try {
         // Create the task in Notion using the user's personal database
-        await createNotionTask(task);
+        await createNotionTask(userName, task, event.user);
         taskCreated = true; // Set flag to indicate task was created
         
         // Skip sending messages if we can't access the channel anymore
