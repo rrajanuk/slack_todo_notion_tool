@@ -620,166 +620,119 @@ async function safeFetchMessage(event) {
 async function handleReactionAdded(event) {
   console.log(`[DEBUG] handleReactionAdded called for user ${event.user}, reaction ${event.reaction}`);
   
-  // Send an ephemeral message with a button for wonder-woman reactions
+  // Check if this is a "wonder-woman" reaction
   if (event.reaction === 'wonder-woman') {
-    console.log(`[DEBUG] Preparing to send ephemeral message for wonder-woman reaction`);
+    console.log(`[DEBUG] Wonder-Woman reaction detected from user: ${event.user}`);
+    
+    // Get the user's token to check authorization
+    const userToken = await getUserToken(event.user);
+    if (!userToken) {
+      console.log(`[DEBUG] User ${event.user} is not authorized - no token found`);
+      return;
+    }
+    
+    // Create a client with the user's token
+    const userClient = new WebClient(userToken);
+    
     try {
-      // Prepare the message with button
-      const channelId = event.item.channel;
-      const messageInfo = JSON.stringify({ 
-        channel: event.item.channel, 
-        ts: event.item.ts 
-      });
+      // Get user information to use as the database name
+      const userInfo = await userClient.users.info({ user: event.user });
+      const userName = userInfo.user.real_name || userInfo.user.name || event.user;
+      console.log(`[DEBUG] Creating task for user: ${userName}`);
       
-      console.log(`[DEBUG] Sending ephemeral message to channel: ${channelId}, user: ${event.user}`);
+      // Fetch the message content
+      const fetchResult = await safeFetchMessage(event);
+      if (!fetchResult || !fetchResult.message) {
+        console.log('[DEBUG] Failed to fetch message content');
+        // Create minimal task with available information
+        return createMinimalTaskForUser(event, userName);
+      }
       
-      // Try with a simpler approach for the ephemeral message
-      const ephemeralResult = await botClient.chat.postEphemeral({
-        channel: channelId,
+      const { message } = fetchResult;
+      
+      // Calculate due date (2 days from now)
+      const dueDate = new Date();
+      dueDate.setDate(dueDate.getDate() + 2);
+      const formattedDueDate = dueDate.toISOString().split('T')[0];
+      
+      // Create task object with custom properties
+      const task = {
+        name: `Task from Slack: ${message.text ? message.text.slice(0, 50) + (message.text.length > 50 ? '…' : '') : 'New Task'}`,
+        description: `Original message: ${message.text || 'No text content'}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nAdded by: ${userName}`,
+        assignee: userName,
+        dueDate: formattedDueDate,
+        priority: 'Medium',
+        status: 'Not Started',
+      };
+      
+      console.log('[DEBUG] Creating task in Notion:', JSON.stringify(task, null, 2));
+      
+      // Create the task in Notion
+      const result = await createNotionTask(task);
+      
+      // Send confirmation message to user
+      await userClient.chat.postEphemeral({
+        channel: event.item.channel,
         user: event.user,
-        text: "You added a Wonder-Woman reaction. Click the button to create a task in Notion.",
-        blocks: [
-          {
-            type: "section",
-            text: {
-              type: "mrkdwn",
-              text: "You added a Wonder-Woman reaction. Create a task in Notion?"
-            }
-          },
-          {
-            type: "actions",
-            block_id: "wonder_woman_actions",
-            elements: [
-              {
-                type: "button",
-                text: {
-                  type: "plain_text",
-                  text: "Open Task Modal"
-                },
-                action_id: "open_task_modal_ww",
-                value: messageInfo
-              }
-            ]
-          }
-        ]
+        text: `✅ Task created in your personal Notion database!\n*Title:* ${task.name}\n*Due Date:* ${task.dueDate}`
       });
       
-      console.log(`[WW] sent button to user: ${event.user}, for channel: ${channelId}`);
-      console.log(`[DEBUG] Ephemeral message response:`, JSON.stringify(ephemeralResult, null, 2));
+      console.log('[DEBUG] Task created successfully in Notion');
+      return result;
     } catch (error) {
-      console.error('[WW] Error sending ephemeral message:', error);
-      console.error('[WW] Error details:', error.message);
+      console.error('[ERROR] Error creating task:', error);
       
-      // Try a simpler fallback approach if the first approach fails
+      // Try to send an error message to the user
       try {
-        console.log('[WW] Attempting fallback method for ephemeral message');
         await botClient.chat.postEphemeral({
           channel: event.item.channel,
           user: event.user,
-          text: "You added a Wonder-Woman reaction. Create a task in Notion?",
-          attachments: [
-            {
-              text: "Click the button below to create a task",
-              fallback: "Unable to create a task",
-              callback_id: "open_task_modal_ww",
-              actions: [
-                {
-                  name: "open_modal",
-                  text: "Open Task Modal",
-                  type: "button",
-                  value: JSON.stringify({ 
-                    channel: event.item.channel, 
-                    ts: event.item.ts 
-                  })
-                }
-              ]
-            }
-          ]
+          text: `❌ Error creating task in Notion: ${error.message}`
         });
-        console.log('[WW] Sent fallback ephemeral message successfully');
-      } catch (fallbackError) {
-        console.error('[WW] Fallback ephemeral message also failed:', fallbackError.message);
+      } catch (msgError) {
+        console.error('[ERROR] Failed to send error message:', msgError.message);
       }
     }
   }
-  
-  // Attempt to fetch the message
-  console.log(`[DEBUG] Attempting to fetch message for reaction event`);
-  const fetchResult = await safeFetchMessage(event);
-  
-  if (!fetchResult) {
-    console.log('Failed to fetch message for reaction event, but sending prompt to open modal.');
-    return;
-  }
-  
-  const { message, client } = fetchResult;
-  console.log(`[DEBUG] Successfully fetched message, processing for task creation`);
-  return await processMessage(event, message, client);
 }
 
-// Create a task with minimal information when we can't access the full message
-async function createMinimalTask(event, client) {
+// Create a minimal task when message content is unavailable
+async function createMinimalTaskForUser(event, userName) {
   try {
-    // Try to get user info if possible
-    let userName = 'Unknown User';
-    try {
-      const userInfo = await client.users.info({ user: event.item_user || event.user });
-      userName = userInfo.user.real_name || userInfo.user.name || 'Unknown User';
-    } catch (error) {
-      console.log(`Couldn't retrieve user info: ${error.message}`);
-    }
-    
-    const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .split('T')[0];
+    // Calculate due date (2 days from now)
+    const dueDate = new Date();
+    dueDate.setDate(dueDate.getDate() + 2);
+    const formattedDueDate = dueDate.toISOString().split('T')[0];
     
     const task = {
       name: `Task from Slack (minimal info)`,
-      description: `Reaction added to a message in channel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nReaction: ${event.reaction}\nReacted by: ${event.user}`,
+      description: `Reaction added to a message in channel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nReaction: ${event.reaction}\nReacted by: ${userName}`,
       assignee: userName,
-      dueDate: defaultDue,
+      dueDate: formattedDueDate,
       priority: 'Medium',
       status: 'Not Started',
     };
     
-    console.log('Creating Notion task with minimal info:', task);
-    return await createNotionTask(task);
-  } catch (error) {
-    console.error('Error creating minimal task:', error);
-    throw error;
-  }
-}
-
-// Helper function to process a message and create a Notion task
-async function processMessage(event, message, client) {
-  try {
-    let assignee = "Unknown User";
+    console.log('[DEBUG] Creating minimal task in Notion:', JSON.stringify(task, null, 2));
     
+    // Create the task in Notion
+    const result = await createNotionTask(task);
+    
+    // Try to send a confirmation message
     try {
-      const userInfo = await client.users.info({ user: message.user });
-      assignee = userInfo.user.real_name || userInfo.user.name || "Unknown User";
-    } catch (userError) {
-      console.log(`Couldn't retrieve user info: ${userError.message}`);
+      await botClient.chat.postEphemeral({
+        channel: event.item.channel,
+        user: event.user,
+        text: `✅ Task created in your personal Notion database!\n*Title:* ${task.name}\n*Due Date:* ${task.dueDate}`
+      });
+    } catch (msgError) {
+      console.error('[ERROR] Failed to send confirmation message:', msgError.message);
     }
-
-    const parsedDue = parseDueDate(message.text);
-    const defaultDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .split('T')[0];
-
-    const task = {
-      name: `Task from Slack: ${message.text.slice(0, 50)}${message.text.length > 50 ? '…' : ''}`,
-      description: `Original message: ${message.text}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}`,
-      assignee: assignee,
-      dueDate: parsedDue || defaultDue,
-      priority: 'Medium',
-      status: 'Not Started',
-    };
-
-    return await createNotionTask(task);
+    
+    return result;
   } catch (error) {
-    console.error('Error processing full message:', error);
-    return await createMinimalTask(event, client);
+    console.error('[ERROR] Error creating minimal task:', error);
+    throw error;
   }
 }
 
