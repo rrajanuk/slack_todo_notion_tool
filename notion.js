@@ -1,10 +1,24 @@
 require('dotenv').config();
 const { Client } = require('@notionhq/client');
+const { getUserNotionIds, saveUserNotionIds } = require('./db');
 
 // Initialize Notion client
 const notion = new Client({
   auth: process.env.NOTION_API_KEY,
 });
+
+// Helper function to safely truncate text for Notion
+function truncateForNotion(text, maxLength = 2000) {
+  if (!text) return '';
+  
+  // If text is already under the limit, return it as is
+  if (text.length <= maxLength) return text;
+  
+  // Otherwise truncate and add indicator
+  const truncated = text.substring(0, maxLength - 3) + '...';
+  console.log(`[NOTION] Truncated text from ${text.length} to ${truncated.length} characters`);
+  return truncated;
+}
 
 /**
  * Find a database for a specific person
@@ -32,8 +46,8 @@ async function findPersonDatabase(personName) {
     
     console.log(`Using title property: "${titleProperty}" instead of "Name"`);
     
-    // Query using the correct title property name
-    const response = await notion.databases.query({
+    // Try exact match first
+    let response = await notion.databases.query({
       database_id: process.env.NOTION_DATABASE_ID,
       filter: {
         property: titleProperty,
@@ -44,8 +58,27 @@ async function findPersonDatabase(personName) {
     });
 
     if (response.results.length > 0) {
+      console.log(`Found exact match for "${personName}"`);
       return response.results[0];
     }
+    
+    // If exact match fails, try contains match (case insensitive)
+    console.log(`No exact match found, trying contains match for "${personName}"`);
+    response = await notion.databases.query({
+      database_id: process.env.NOTION_DATABASE_ID,
+      filter: {
+        property: titleProperty,
+        title: {
+          contains: personName
+        }
+      }
+    });
+    
+    if (response.results.length > 0) {
+      console.log(`Found contains match for "${personName}": "${response.results[0].properties[titleProperty]?.title[0]?.plain_text}"`);
+      return response.results[0];
+    }
+    
     return null;
   } catch (error) {
     console.error('Error finding person database:', error);
@@ -233,7 +266,7 @@ async function addTaskToPersonDatabase(tasksDatabaseId, task) {
       title: [
         {
           text: {
-            content: task.name,
+            content: truncateForNotion(task.name, 2000),
           },
         },
       ],
@@ -245,7 +278,7 @@ async function addTaskToPersonDatabase(tasksDatabaseId, task) {
         rich_text: [
           {
             text: {
-              content: task.description,
+              content: truncateForNotion(task.description, 2000),
             },
           },
         ],
@@ -293,62 +326,209 @@ async function addTaskToPersonDatabase(tasksDatabaseId, task) {
 }
 
 /**
- * Creates a new task in the main Notion database
+ * Create a Notion task for a specific person
+ * @param {string} personName - The name of the person to assign the task to
  * @param {Object} task - The task object containing task details
- * @returns {Promise<Object>} - The created Notion page
+ * @param {string} userId - The Slack user ID (optional - for storing in db)
+ * @returns {Promise<Object>} - The created task page
  */
-async function createNotionTask(task) {
+async function createNotionTask(personName, task, userId) {
   try {
-    // Make sure we have an assignee
-    const personName = task.assignee || 'Unassigned';
-    console.log(`Creating task for: ${personName}`);
+    console.log(`Creating task for person: ${personName}`);
     
-    // First try to find the person's database
-    let existingEntry = null;
-    try {
-      existingEntry = await findPersonDatabase(personName);
-    } catch (error) {
-      console.error('Error finding person database, will try to create new one:', error.message);
-    }
-    
-    if (existingEntry) {
-      console.log(`Found existing entry for ${personName}, ID: ${existingEntry.id}`);
-      // Get the tasks database ID from the existing entry
+    // Step 1: Check if we have the database ID already saved in our database (if userId provided)
+    let tasksDatabaseId = null;
+    if (userId && db.isConnected()) {
       try {
-        const blocks = await notion.blocks.children.list({
-          block_id: existingEntry.id,
-        });
-
-        const childDatabaseBlock = blocks.results.find(block => 
-          block.type === 'child_database'
-        );
-
-        if (childDatabaseBlock) {
-          console.log(`Found child database for ${personName}, ID: ${childDatabaseBlock.id}`);
-          // Add the task to the person's database
-          return await addTaskToPersonDatabase(childDatabaseBlock.id, task);
-        } else {
-          console.log(`No child database found for ${personName}, creating new one`);
+        const userData = await db.getUserTokens(userId);
+        if (userData && userData.notion_task_db_id) {
+          console.log(`Found existing task database ID for user ${userId} in our db: ${userData.notion_task_db_id}`);
+          tasksDatabaseId = userData.notion_task_db_id;
+          
+          // Verify this database ID is still valid by trying to retrieve it
+          try {
+            const dbInfo = await notion.databases.retrieve({
+              database_id: tasksDatabaseId
+            });
+            console.log(`Verified existing database ID is valid for user ${userId}`);
+          } catch (verifyError) {
+            console.warn(`Database ID in our records is no longer valid for user ${userId}, will search again`, verifyError.message);
+            tasksDatabaseId = null;
+          }
         }
-      } catch (error) {
-        console.error('Error getting child blocks, will create new database:', error.message);
+      } catch (dbError) {
+        console.error('Error retrieving user tokens:', dbError);
       }
     }
     
-    // If we get here, we need to create a new person entry and task database
-    console.log(`Creating new database for ${personName}`);
-    const { personPageId, tasksDatabaseId } = await createPersonDatabase(personName);
-    
-    if (tasksDatabaseId) {
-      console.log(`Created new task database for ${personName}, ID: ${tasksDatabaseId}`);
-      return await addTaskToPersonDatabase(tasksDatabaseId, task);
-    } else {
-      throw new Error('Failed to create task database for ' + personName);
+    // Step 2: If no database ID from our db, try to find the person's database in Notion
+    let personDatabase = null;
+    if (!tasksDatabaseId) {
+      personDatabase = await findPersonDatabase(personName);
+      
+      if (personDatabase) {
+        console.log(`Found person database for ${personName}`);
+        
+        // Try to find the Tasks database inside this page
+        const tasksDatabase = await findChildTasksDatabase(personDatabase.id);
+        
+        if (tasksDatabase) {
+          console.log(`Found tasks database for ${personName}`);
+          tasksDatabaseId = tasksDatabase.id;
+          
+          // Save the database ID for future use
+          if (userId && db.isConnected()) {
+            try {
+              await db.saveNotionTaskDatabaseId(userId, tasksDatabaseId, personDatabase.id);
+              console.log(`Saved task database ID for user ${userId} in our db: ${tasksDatabaseId}`);
+            } catch (dbError) {
+              console.error('Error saving task database ID:', dbError);
+            }
+          }
+        }
+      }
     }
+    
+    // Step 3: If still no tasks database, create a new one
+    if (!tasksDatabaseId) {
+      // Perform one more thorough search with different matching criteria
+      // Sometimes the name might be slightly different or have extra spaces
+      if (!personDatabase) {
+        console.log(`No database found for ${personName}, trying fuzzy search...`);
+        
+        // Try a more flexible search approach
+        try {
+          const allDatabases = await notion.databases.query({
+            database_id: process.env.NOTION_DATABASE_ID,
+            page_size: 100
+          });
+          
+          // Try to find by name similarity
+          const titleProperty = Object.keys(allDatabases.results[0]?.properties || {}).find(
+            key => allDatabases.results[0]?.properties[key]?.type === 'title'
+          );
+          
+          if (titleProperty) {
+            for (const result of allDatabases.results) {
+              const titleObj = result.properties[titleProperty];
+              if (titleObj?.type === 'title' && titleObj.title.length > 0) {
+                const title = titleObj.title[0].plain_text;
+                if (title && (
+                    title.toLowerCase().includes(personName.toLowerCase()) || 
+                    personName.toLowerCase().includes(title.toLowerCase())
+                  )) {
+                  console.log(`Found fuzzy match for "${personName}": "${title}"`);
+                  personDatabase = result;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (fuzzySearchError) {
+          console.error('Error during fuzzy search:', fuzzySearchError.message);
+        }
+      }
+      
+      // If we found the person database through fuzzy search, check for tasks database
+      if (personDatabase && !tasksDatabaseId) {
+        try {
+          const tasksDatabase = await findChildTasksDatabase(personDatabase.id);
+          if (tasksDatabase) {
+            console.log(`Found tasks database for ${personName} after fuzzy search`);
+            tasksDatabaseId = tasksDatabase.id;
+            
+            // Save the database ID for future use
+            if (userId && db.isConnected()) {
+              try {
+                await db.saveNotionTaskDatabaseId(userId, tasksDatabaseId, personDatabase.id);
+                console.log(`Saved task database ID for user ${userId} in our db: ${tasksDatabaseId}`);
+              } catch (dbError) {
+                console.error('Error saving task database ID:', dbError);
+              }
+            }
+          }
+        } catch (error) {
+          console.error('Error finding child tasks database after fuzzy search:', error.message);
+        }
+      }
+      
+      // If still no database found, create a new one
+      if (!tasksDatabaseId) {
+        console.log(`No tasks database found for ${personName}, creating new one`);
+        personDatabase = await createPersonDatabase(personName);
+        
+        // Find the newly created tasks database within this page
+        const tasksDatabase = await findChildTasksDatabase(personDatabase.id);
+        if (!tasksDatabase) {
+          throw new Error('Failed to find tasks database in newly created page');
+        }
+        
+        tasksDatabaseId = tasksDatabase.id;
+        
+        // Save the database ID for future use
+        if (userId && db.isConnected()) {
+          try {
+            await db.saveNotionTaskDatabaseId(userId, tasksDatabaseId, personDatabase.id);
+            console.log(`Saved task database ID for user ${userId} in our db: ${tasksDatabaseId}`);
+          } catch (dbError) {
+            console.error('Error saving task database ID:', dbError);
+          }
+        }
+      }
+    }
+    
+    // Step 4: Add the task to the database
+    return await addTaskToPersonDatabase(tasksDatabaseId, task);
   } catch (error) {
     console.error('Error creating Notion task:', error);
-    console.error('Error details:', error.message);
     throw error;
+  }
+}
+
+/**
+ * Find a tasks database that is a child of a page
+ * @param {string} pageId - The ID of the parent page
+ * @returns {Promise<Object|null>} - The tasks database or null if not found
+ */
+async function findChildTasksDatabase(pageId) {
+  try {
+    console.log(`Looking for tasks database in page ${pageId}`);
+    
+    const response = await notion.blocks.children.list({
+      block_id: pageId,
+      page_size: 100,
+    });
+    
+    for (const block of response.results) {
+      if (block.type === 'child_database') {
+        console.log(`Found child database: ${block.id}`);
+        
+        // Verify this is a tasks database by checking its schema
+        try {
+          const dbInfo = await notion.databases.retrieve({
+            database_id: block.id
+          });
+          
+          // Check if this has typical task properties
+          const properties = Object.keys(dbInfo.properties);
+          if (properties.includes('Status') || 
+              properties.includes('Task Name') || 
+              properties.includes('Description')) {
+            console.log(`Confirmed this is a tasks database: ${block.id}`);
+            return block;
+          }
+        } catch (error) {
+          console.warn(`Error verifying database ${block.id}:`, error.message);
+        }
+      }
+    }
+    
+    console.log(`No tasks database found in page ${pageId}`);
+    return null;
+  } catch (error) {
+    console.error(`Error finding tasks database in page ${pageId}:`, error);
+    console.error('Error details:', error.message);
+    return null;
   }
 }
 
