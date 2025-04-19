@@ -90,14 +90,8 @@ async function createPersonDatabase(personName) {
       ],
     };
     
-    // Add Status property if it exists in the database
-    if (databaseInfo.properties['Status']) {
-      properties['Status'] = {
-        select: {
-          name: 'Active',
-        },
-      };
-    }
+    // Don't set Status property as it seems to be a 'status' type and not a 'select' type
+    // Let Notion handle the default value instead
     
     // Step 1: Create a simple page first without any children blocks
     console.log(`Creating a page for ${personName}`);
