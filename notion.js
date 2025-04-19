@@ -1,5 +1,6 @@
 require('dotenv').config();
 const { Client } = require('@notionhq/client');
+const db = require('./db');
 const { getUserNotionIds, saveUserNotionIds } = require('./db');
 
 // Initialize Notion client
@@ -338,7 +339,7 @@ async function createNotionTask(personName, task, userId) {
     
     // Step 1: Check if we have the database ID already saved in our database (if userId provided)
     let tasksDatabaseId = null;
-    if (userId && db.isConnected()) {
+    if (userId) {
       try {
         const userData = await db.getUserTokens(userId);
         if (userData && userData.notion_task_db_id) {
@@ -377,7 +378,7 @@ async function createNotionTask(personName, task, userId) {
           tasksDatabaseId = tasksDatabase.id;
           
           // Save the database ID for future use
-          if (userId && db.isConnected()) {
+          if (userId) {
             try {
               await db.saveNotionTaskDatabaseId(userId, tasksDatabaseId, personDatabase.id);
               console.log(`Saved task database ID for user ${userId} in our db: ${tasksDatabaseId}`);
@@ -438,7 +439,7 @@ async function createNotionTask(personName, task, userId) {
             tasksDatabaseId = tasksDatabase.id;
             
             // Save the database ID for future use
-            if (userId && db.isConnected()) {
+            if (userId) {
               try {
                 await db.saveNotionTaskDatabaseId(userId, tasksDatabaseId, personDatabase.id);
                 console.log(`Saved task database ID for user ${userId} in our db: ${tasksDatabaseId}`);
@@ -466,7 +467,7 @@ async function createNotionTask(personName, task, userId) {
         tasksDatabaseId = tasksDatabase.id;
         
         // Save the database ID for future use
-        if (userId && db.isConnected()) {
+        if (userId) {
           try {
             await db.saveNotionTaskDatabaseId(userId, tasksDatabaseId, personDatabase.id);
             console.log(`Saved task database ID for user ${userId} in our db: ${tasksDatabaseId}`);
