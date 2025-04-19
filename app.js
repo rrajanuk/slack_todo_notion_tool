@@ -616,6 +616,24 @@ async function safeFetchMessage(event) {
   return null;
 }
 
+// Helper function to check if a channel is accessible
+async function isChannelAccessible(channelId, client) {
+  // Don't try to access non-channel IDs or empty IDs
+  if (!channelId || !channelId.startsWith('C')) {
+    return false;
+  }
+
+  try {
+    // Try to get info about the channel
+    await client.conversations.info({ channel: channelId });
+    return true;
+  } catch (error) {
+    // If we get channel_not_found, not_in_channel, or any other error, channel is not accessible
+    console.log(`[DEBUG] Channel ${channelId} is not accessible: ${error.data?.error || error.message}`);
+    return false;
+  }
+}
+
 // Handle reaction added event
 async function handleReactionAdded(event) {
   console.log(`[DEBUG] handleReactionAdded called for user ${event.user}, reaction ${event.reaction}`);
@@ -747,22 +765,27 @@ async function handleReactionAdded(event) {
         await createNotionTask(task);
         taskCreated = true; // Set flag to indicate task was created
         
-        // Only attempt to send confirmation if task was created
-        try {
-          await botClient.chat.postEphemeral({
-            channel: event.item.channel,
-            user: event.user,
-            text: `✅ Task successfully created in your Notion database!\n*Name:* ${task.name}\n*Due Date:* ${task.dueDate}`,
-          });
-          console.log(`[DEBUG] Task creation confirmation sent to user ${userName}`);
-        } catch (confirmError) {
-          // Only log the error but don't fail the overall process
-          console.error('[ERROR] Failed to send confirmation message:', confirmError.message);
-          if (confirmError.data?.error === 'channel_not_found') {
-            console.error('[ERROR] Channel not found when sending confirmation:', event.item.channel);
-          } else {
-            console.error('[ERROR] Unexpected Slack API error:', confirmError.message);
+        // Skip sending messages if we can't access the channel anymore
+        // Check channel accessibility before attempting to send confirmation
+        if (await isChannelAccessible(event.item.channel, botClient)) {
+          try {
+            await botClient.chat.postEphemeral({
+              channel: event.item.channel,
+              user: event.user,
+              text: `✅ Task successfully created in your Notion database!\n*Name:* ${task.name}\n*Due Date:* ${task.dueDate}`,
+            });
+            console.log(`[DEBUG] Task creation confirmation sent to user ${userName}`);
+          } catch (confirmError) {
+            // Only log the error but don't fail the overall process
+            console.error('[ERROR] Failed to send confirmation message:', confirmError.message);
+            if (confirmError.data?.error === 'channel_not_found') {
+              console.error('[ERROR] Channel not found when sending confirmation:', event.item.channel);
+            } else {
+              console.error('[ERROR] Unexpected Slack API error:', confirmError.message);
+            }
           }
+        } else {
+          console.log(`[DEBUG] Skipping confirmation message - channel ${event.item.channel} is not accessible`);
         }
         
         console.log(`[DEBUG] Task created successfully for user ${userName}`);
@@ -778,8 +801,8 @@ async function handleReactionAdded(event) {
           errorMessage = "There was an issue with the task data. The system will attempt to fix this automatically.";
         }
         
-        // Only attempt to send error message if task wasn't created
-        if (!taskCreated) {
+        // Only attempt to send error message if task wasn't created and channel is accessible
+        if (!taskCreated && await isChannelAccessible(event.item.channel, botClient)) {
           try {
             await botClient.chat.postEphemeral({
               channel: event.item.channel,
@@ -793,57 +816,62 @@ async function handleReactionAdded(event) {
       }
     } else if (!taskCreated) {
       // Message fetch failed AND no task was created, send an ephemeral message to collect task details manually
-      console.log(`[DEBUG] Message fetch failed, sending ephemeral message to collect task details`);
-      
-      try {
-        await botClient.chat.postEphemeral({
-          channel: event.item.channel,
-          user: event.user,
-          text: `I couldn't fetch the original message (Error: ${messageError || "Unknown error"}). Would you like to create a task manually?`,
-          blocks: [
-            {
-              type: "section",
-              text: {
-                type: "mrkdwn",
-                text: `⚠️ *Unable to fetch message content*\nI couldn't access the original message. Would you like to create a task manually?`
-              }
-            },
-            {
-              type: "actions",
-              block_id: "manual_task_actions",
-              elements: [
-                {
-                  type: "button",
-                  text: {
-                    type: "plain_text",
-                    text: "Create Task Manually"
-                  },
-                  action_id: "open_task_modal_ww",
-                  value: JSON.stringify({ 
-                    channel: event.item.channel, 
-                    ts: event.item.ts,
-                    error: messageError || "Unknown error"
-                  }),
-                  style: "primary"
+      // Only if the channel is still accessible
+      if (await isChannelAccessible(event.item.channel, botClient)) {
+        console.log(`[DEBUG] Message fetch failed, sending ephemeral message to collect task details`);
+        
+        try {
+          await botClient.chat.postEphemeral({
+            channel: event.item.channel,
+            user: event.user,
+            text: `I couldn't fetch the original message (Error: ${messageError || "Unknown error"}). Would you like to create a task manually?`,
+            blocks: [
+              {
+                type: "section",
+                text: {
+                  type: "mrkdwn",
+                  text: `⚠️ *Unable to fetch message content*\nI couldn't access the original message. Would you like to create a task manually?`
                 }
-              ]
-            }
-          ]
-        });
-      } catch (ephemeralError) {
-        console.error('[ERROR] Failed to send manual task creation prompt:', ephemeralError.message);
-        if (ephemeralError.data?.error === 'channel_not_found') {
-          console.error('[ERROR] Channel not found when sending manual prompt:', event.item.channel);
-        } else {
-          console.error('[ERROR] Unexpected Slack API error:', ephemeralError.message);
+              },
+              {
+                type: "actions",
+                block_id: "manual_task_actions",
+                elements: [
+                  {
+                    type: "button",
+                    text: {
+                      type: "plain_text",
+                      text: "Create Task Manually"
+                    },
+                    action_id: "open_task_modal_ww",
+                    value: JSON.stringify({ 
+                      channel: event.item.channel, 
+                      ts: event.item.ts,
+                      error: messageError || "Unknown error"
+                    }),
+                    style: "primary"
+                  }
+                ]
+              }
+            ]
+          });
+        } catch (ephemeralError) {
+          console.error('[ERROR] Failed to send manual task creation prompt:', ephemeralError.message);
+          if (ephemeralError.data?.error === 'channel_not_found') {
+            console.error('[ERROR] Channel not found when sending manual prompt:', event.item.channel);
+          } else {
+            console.error('[ERROR] Unexpected Slack API error:', ephemeralError.message);
+          }
         }
+      } else {
+        console.log(`[DEBUG] Skipping manual task prompt - channel ${event.item.channel} is not accessible`);
       }
     }
   } catch (error) {
     console.error(`[ERROR] Unexpected error in handleReactionAdded: ${error.message}`);
     
-    // Send a generic error message to the user only if task wasn't created
-    if (!taskCreated) {
+    // Send a generic error message to the user only if task wasn't created and channel is accessible
+    if (!taskCreated && await isChannelAccessible(event.item.channel, botClient)) {
       try {
         await botClient.chat.postEphemeral({
           channel: event.item.channel,
