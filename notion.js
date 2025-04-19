@@ -99,13 +99,21 @@ async function createPersonDatabase(personName) {
       };
     }
     
-    // Create a new page in the main database with the person's name
+    // Step 1: Create a simple page first without any children blocks
+    console.log(`Creating a page for ${personName}`);
     const response = await notion.pages.create({
       parent: {
         database_id: process.env.NOTION_DATABASE_ID,
       },
-      properties: properties,
-      // Create a child database for tasks
+      properties: properties
+    });
+    
+    console.log(`Created page for ${personName}, ID: ${response.id}`);
+    
+    // Step 2: Add a heading block
+    console.log(`Adding a heading block`);
+    await notion.blocks.children.append({
+      block_id: response.id,
       children: [
         {
           object: 'block',
@@ -120,76 +128,79 @@ async function createPersonDatabase(personName) {
               }
             ]
           }
-        },
+        }
+      ]
+    });
+    
+    // Step 3: Create a database separately
+    console.log(`Creating a database for ${personName}`);
+    const databaseResponse = await notion.databases.create({
+      parent: {
+        type: "page_id",
+        page_id: response.id
+      },
+      title: [
         {
-          object: 'block',
-          type: 'child_database',
-          child_database: {
-            title: `${personName}'s Tasks`,
-            properties: {
-              'Task Name': {
-                title: {}
-              },
-              'Description': {
-                rich_text: {}
-              },
-              'Due Date': {
-                date: {}
-              },
-              'Priority': {
-                select: {
-                  options: [
-                    {
-                      name: 'High',
-                      color: 'red'
-                    },
-                    {
-                      name: 'Medium',
-                      color: 'yellow'
-                    },
-                    {
-                      name: 'Low',
-                      color: 'blue'
-                    }
-                  ]
-                }
-              },
-              'Status': {
-                select: {
-                  options: [
-                    {
-                      name: 'Not Started',
-                      color: 'gray'
-                    },
-                    {
-                      name: 'In Progress',
-                      color: 'yellow'
-                    },
-                    {
-                      name: 'Completed',
-                      color: 'green'
-                    }
-                  ]
-                }
-              }
-            }
+          type: "text",
+          text: {
+            content: `${personName}'s Tasks`
           }
         }
       ],
+      properties: {
+        'Task Name': {
+          title: {}
+        },
+        'Description': {
+          rich_text: {}
+        },
+        'Due Date': {
+          date: {}
+        },
+        'Priority': {
+          select: {
+            options: [
+              {
+                name: 'High',
+                color: 'red'
+              },
+              {
+                name: 'Medium',
+                color: 'yellow'
+              },
+              {
+                name: 'Low',
+                color: 'blue'
+              }
+            ]
+          }
+        },
+        'Status': {
+          select: {
+            options: [
+              {
+                name: 'Not Started',
+                color: 'gray'
+              },
+              {
+                name: 'In Progress',
+                color: 'yellow'
+              },
+              {
+                name: 'Completed',
+                color: 'green'
+              }
+            ]
+          }
+        }
+      }
     });
-
-    // Find the child database ID
-    const blocks = await notion.blocks.children.list({
-      block_id: response.id,
-    });
-
-    const childDatabaseBlock = blocks.results.find(block => 
-      block.type === 'child_database'
-    );
+    
+    console.log(`Created database for ${personName}, ID: ${databaseResponse.id}`);
 
     return {
       personPageId: response.id,
-      tasksDatabaseId: childDatabaseBlock ? childDatabaseBlock.id : null
+      tasksDatabaseId: databaseResponse.id
     };
   } catch (error) {
     console.error('Error creating person database:', error);
