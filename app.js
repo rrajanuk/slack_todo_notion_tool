@@ -620,119 +620,223 @@ async function safeFetchMessage(event) {
 async function handleReactionAdded(event) {
   console.log(`[DEBUG] handleReactionAdded called for user ${event.user}, reaction ${event.reaction}`);
   
-  // Check if this is a "wonder-woman" reaction
-  if (event.reaction === 'wonder-woman') {
-    console.log(`[DEBUG] Wonder-Woman reaction detected from user: ${event.user}`);
+  // Only process "wonder-woman" reactions
+  if (event.reaction !== 'wonder-woman') {
+    console.log(`[DEBUG] Ignoring non-wonder-woman reaction: ${event.reaction}`);
+    return;
+  }
+  
+  console.log(`[DEBUG] Wonder-Woman reaction detected from user: ${event.user}`);
+  
+  // Check if user is authorized (has a valid token)
+  const userToken = await getUserToken(event.user);
+  if (!userToken) {
+    console.log(`[DEBUG] User ${event.user} is not authorized - no token found`);
     
-    // Get the user's token to check authorization
-    const userToken = await getUserToken(event.user);
-    if (!userToken) {
-      console.log(`[DEBUG] User ${event.user} is not authorized - no token found`);
-      return;
+    // Send an ephemeral message to unauthorized users
+    try {
+      await botClient.chat.postEphemeral({
+        channel: event.item.channel,
+        user: event.user,
+        text: "⚠️ You need to authorize this app to create tasks in Notion. Click the link below to connect your Slack account:",
+        blocks: [
+          {
+            type: "section",
+            text: {
+              type: "mrkdwn",
+              text: "⚠️ *Authorization Required*\nYou need to authorize this app to create tasks in Notion."
+            }
+          },
+          {
+            type: "actions",
+            elements: [
+              {
+                type: "button",
+                text: {
+                  type: "plain_text",
+                  text: "Connect to Notion"
+                },
+                url: `https://${process.env.HEROKU_APP_NAME || 'fathomless-falls-52774-b4a9a959700b'}.herokuapp.com/slack/install`,
+                style: "primary"
+              }
+            ]
+          }
+        ]
+      });
+    } catch (error) {
+      console.error('[ERROR] Failed to send auth message:', error.message);
     }
+    return;
+  }
+  
+  // Create a client with the user's token for user-specific API calls
+  const userClient = new WebClient(userToken);
+  
+  try {
+    // Get user information to use as the database name and for task assignment
+    const userInfo = await userClient.users.info({ user: event.user });
+    const userName = userInfo.user.real_name || userInfo.user.name || event.user;
+    console.log(`[DEBUG] Processing reaction for user: ${userName} (${event.user})`);
     
-    // Create a client with the user's token
-    const userClient = new WebClient(userToken);
+    // Step 1: Attempt to fetch the original message
+    console.log(`[DEBUG] Attempting to fetch message from channel: ${event.item.channel}, ts: ${event.item.ts}`);
+    
+    let messageText = null;
+    let messageError = null;
     
     try {
-      // Get user information to use as the database name
-      const userInfo = await userClient.users.info({ user: event.user });
-      const userName = userInfo.user.real_name || userInfo.user.name || event.user;
-      console.log(`[DEBUG] Creating task for user: ${userName}`);
+      // Try to fetch the message using the user's token first
+      const result = await userClient.conversations.history({
+        channel: event.item.channel,
+        latest: event.item.ts,
+        inclusive: true,
+        limit: 1
+      });
       
-      // Fetch the message content
-      const fetchResult = await safeFetchMessage(event);
-      if (!fetchResult || !fetchResult.message) {
-        console.log('[DEBUG] Failed to fetch message content');
-        // Create minimal task with available information
-        return createMinimalTaskForUser(event, userName);
+      if (result.messages && result.messages.length > 0) {
+        messageText = result.messages[0].text;
+        console.log(`[DEBUG] Successfully fetched message: "${messageText.slice(0, 50)}${messageText.length > 50 ? '...' : ''}"`);
+      } else {
+        console.log(`[DEBUG] No messages found in the response`);
+        messageError = "No messages found in the response";
       }
+    } catch (fetchError) {
+      console.error(`[ERROR] Failed to fetch message: ${fetchError.message}`);
+      messageError = fetchError.message;
       
-      const { message } = fetchResult;
+      // Try with bot token as fallback for public channels
+      if (event.item.channel.startsWith('C')) {
+        try {
+          console.log(`[DEBUG] Attempting to fetch with bot token as fallback`);
+          
+          // Try to join the channel first if we're not in it
+          try {
+            await botClient.conversations.join({ channel: event.item.channel });
+          } catch (joinError) {
+            console.log(`[DEBUG] Join attempt result: ${joinError.message}`);
+          }
+          
+          const botResult = await botClient.conversations.history({
+            channel: event.item.channel,
+            latest: event.item.ts,
+            inclusive: true,
+            limit: 1
+          });
+          
+          if (botResult.messages && botResult.messages.length > 0) {
+            messageText = botResult.messages[0].text;
+            console.log(`[DEBUG] Successfully fetched message with bot token: "${messageText.slice(0, 50)}${messageText.length > 50 ? '...' : ''}"`);
+          }
+        } catch (botFetchError) {
+          console.error(`[ERROR] Bot token fallback also failed: ${botFetchError.message}`);
+        }
+      }
+    }
+    
+    // Step 2: Based on message fetch result, either create a task or prompt the user
+    if (messageText) {
+      // Message fetch was successful, create a Notion task
       
       // Calculate due date (2 days from now)
       const dueDate = new Date();
       dueDate.setDate(dueDate.getDate() + 2);
       const formattedDueDate = dueDate.toISOString().split('T')[0];
       
-      // Create task object with custom properties
+      // Create task object with the fetched message
       const task = {
-        name: `Task from Slack: ${message.text ? message.text.slice(0, 50) + (message.text.length > 50 ? '…' : '') : 'New Task'}`,
-        description: `Original message: ${message.text || 'No text content'}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nAdded by: ${userName}`,
-        assignee: userName,
+        name: `Task from Slack: ${messageText.slice(0, 50)}${messageText.length > 50 ? '…' : ''}`,
+        description: `Original message: ${messageText}\n\nChannel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nCreated by: ${userName}`,
+        assignee: userName, // Use the user's name for the assignee and database name
         dueDate: formattedDueDate,
         priority: 'Medium',
         status: 'Not Started',
       };
       
-      console.log('[DEBUG] Creating task in Notion:', JSON.stringify(task, null, 2));
+      console.log(`[DEBUG] Creating Notion task with message content`);
       
-      // Create the task in Notion
-      const result = await createNotionTask(task);
-      
-      // Send confirmation message to user
-      await userClient.chat.postEphemeral({
-        channel: event.item.channel,
-        user: event.user,
-        text: `✅ Task created in your personal Notion database!\n*Title:* ${task.name}\n*Due Date:* ${task.dueDate}`
-      });
-      
-      console.log('[DEBUG] Task created successfully in Notion');
-      return result;
-    } catch (error) {
-      console.error('[ERROR] Error creating task:', error);
-      
-      // Try to send an error message to the user
       try {
+        // Create the task in Notion using the user's personal database
+        await createNotionTask(task);
+        
+        // Send confirmation message
         await botClient.chat.postEphemeral({
           channel: event.item.channel,
           user: event.user,
-          text: `❌ Error creating task in Notion: ${error.message}`
+          text: `✅ Task successfully created in your Notion database!\n*Name:* ${task.name}\n*Due Date:* ${task.dueDate}`,
         });
-      } catch (msgError) {
-        console.error('[ERROR] Failed to send error message:', msgError.message);
+        
+        console.log(`[DEBUG] Task created successfully for user ${userName}`);
+      } catch (notionError) {
+        console.error(`[ERROR] Notion API error: ${notionError.message}`);
+        
+        // Handle specific Notion API errors
+        let errorMessage = `Error creating task: ${notionError.message}`;
+        
+        if (notionError.code === 'object_not_found') {
+          errorMessage = "Could not find your personal database in Notion. A new one will be created for you.";
+        } else if (notionError.code === 'validation_error') {
+          errorMessage = "There was an issue with the task data. The system will attempt to fix this automatically.";
+        }
+        
+        // Send error message to user
+        await botClient.chat.postEphemeral({
+          channel: event.item.channel,
+          user: event.user,
+          text: `⚠️ ${errorMessage}\nPlease try again or contact an administrator if the issue persists.`
+        });
       }
+    } else {
+      // Message fetch failed, send an ephemeral message to collect task details manually
+      console.log(`[DEBUG] Message fetch failed, sending ephemeral message to collect task details`);
+      
+      await botClient.chat.postEphemeral({
+        channel: event.item.channel,
+        user: event.user,
+        text: `I couldn't fetch the original message (Error: ${messageError || "Unknown error"}). Would you like to create a task manually?`,
+        blocks: [
+          {
+            type: "section",
+            text: {
+              type: "mrkdwn",
+              text: `⚠️ *Unable to fetch message content*\nI couldn't access the original message. Would you like to create a task manually?`
+            }
+          },
+          {
+            type: "actions",
+            block_id: "manual_task_actions",
+            elements: [
+              {
+                type: "button",
+                text: {
+                  type: "plain_text",
+                  text: "Create Task Manually"
+                },
+                action_id: "open_task_modal_ww",
+                value: JSON.stringify({ 
+                  channel: event.item.channel, 
+                  ts: event.item.ts,
+                  error: messageError || "Unknown error"
+                }),
+                style: "primary"
+              }
+            ]
+          }
+        ]
+      });
     }
-  }
-}
-
-// Create a minimal task when message content is unavailable
-async function createMinimalTaskForUser(event, userName) {
-  try {
-    // Calculate due date (2 days from now)
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + 2);
-    const formattedDueDate = dueDate.toISOString().split('T')[0];
+  } catch (error) {
+    console.error(`[ERROR] Unexpected error in handleReactionAdded: ${error.message}`);
     
-    const task = {
-      name: `Task from Slack (minimal info)`,
-      description: `Reaction added to a message in channel: ${event.item.channel}\nTimestamp: ${event.item.ts}\nReaction: ${event.reaction}\nReacted by: ${userName}`,
-      assignee: userName,
-      dueDate: formattedDueDate,
-      priority: 'Medium',
-      status: 'Not Started',
-    };
-    
-    console.log('[DEBUG] Creating minimal task in Notion:', JSON.stringify(task, null, 2));
-    
-    // Create the task in Notion
-    const result = await createNotionTask(task);
-    
-    // Try to send a confirmation message
+    // Send a generic error message to the user
     try {
       await botClient.chat.postEphemeral({
         channel: event.item.channel,
         user: event.user,
-        text: `✅ Task created in your personal Notion database!\n*Title:* ${task.name}\n*Due Date:* ${task.dueDate}`
+        text: `❌ An unexpected error occurred: ${error.message}\nPlease try again or contact an administrator.`
       });
     } catch (msgError) {
-      console.error('[ERROR] Failed to send confirmation message:', msgError.message);
+      console.error(`[ERROR] Failed to send error message: ${msgError.message}`);
     }
-    
-    return result;
-  } catch (error) {
-    console.error('[ERROR] Error creating minimal task:', error);
-    throw error;
   }
 }
 
