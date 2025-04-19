@@ -634,48 +634,8 @@ async function handleReactionAdded(event) {
   // Check if user is authorized (has a valid token)
   const userToken = await getUserToken(event.user);
   if (!userToken) {
-    console.log(`[DEBUG] User ${event.user} is not authorized - no token found`);
-    
-    // Send an ephemeral message to unauthorized users
-    try {
-      await botClient.chat.postEphemeral({
-        channel: event.item.channel,
-        user: event.user,
-        text: "⚠️ You need to authorize this app to create tasks in Notion. Click the link below to connect your Slack account:",
-        blocks: [
-          {
-            type: "section",
-            text: {
-              type: "mrkdwn",
-              text: "⚠️ *Authorization Required*\nYou need to authorize this app to create tasks in Notion."
-            }
-          },
-          {
-            type: "actions",
-            elements: [
-              {
-                type: "button",
-                text: {
-                  type: "plain_text",
-                  text: "Connect to Notion"
-                },
-                url: `https://${process.env.HEROKU_APP_NAME || 'fathomless-falls-52774-b4a9a959700b'}.herokuapp.com/slack/install`,
-                style: "primary"
-              }
-            ]
-          }
-        ]
-      });
-    } catch (error) {
-      console.error('[ERROR] Failed to send auth message:', error.message);
-      if (error.data?.error === 'channel_not_found') {
-        console.error('[ERROR] Slack channel not found:', event.item.channel);
-      } else if (error.data?.error === 'not_in_channel') {
-        console.error('[ERROR] Bot not in Slack channel:', event.item.channel);
-      } else {
-        console.error('[ERROR] Unexpected Slack API error:', error.message);
-      }
-    }
+    console.log(`[DEBUG] User ${event.user} is not authorized - no token found. Skipping reaction processing.`);
+    // Simply skip unauthorized users without trying to send any messages
     return;
   }
   
