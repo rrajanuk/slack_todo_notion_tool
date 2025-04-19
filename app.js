@@ -203,9 +203,15 @@ app.get('/slack/install', (_req, res) => {
 });
 
 app.get('/slack/oauth_redirect', async (req, res) => {
-  const { code } = req.query;
+  const { code, state } = req.query;
 
   try {
+    // Verify state parameter (optional, skip if not using state)
+    if (state && state !== process.env.OAUTH_STATE) {
+      console.error('Invalid state parameter');
+      return res.status(400).send('Authentication failed: Invalid state parameter');
+    }
+
     const redirectURI = "https://fathomless-falls-52774-b4a9a959700b.herokuapp.com/slack/oauth_redirect";
     const result = await botClient.oauth.v2.access({
       client_id: process.env.SLACK_CLIENT_ID,
@@ -213,22 +219,36 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       code,
       redirect_uri: redirectURI
     });
-  
-    // Log the full OAuth response for debugging
+
+    // Critical logs for debugging
     console.log('Slack OAuth response:', JSON.stringify(result, null, 2));
-  
+    console.log('authed_user:', result.authed_user || 'Missing');
+    console.log('access_token (workspace):', result.access_token ? 'Present' : 'Missing');
+    console.log('authed_user.access_token (user):', result.authed_user?.access_token ? 'Present' : 'Missing');
+
     if (!result.ok) {
       console.error('Slack OAuth error:', result.error);
-      return res.status(400).send(`Authentication failed: ${result.error}`);
+      return res.status(400).send(`
+        <html>
+          <head><title>Authentication Failed</title></head>
+          <body>
+            <h1>Authentication Failed</h1>
+            <p>Slack OAuth error: ${result.error}</p>
+            <p><a href="https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=channels:history,groups:history,im:history,mpim:history,reactions:read,channels:read,groups:read,im:read,mpim:read,users:read&redirect_uri=${redirectURI}">Try Again</a></p>
+          </body>
+        </html>
+      `);
     }
-  
+
     if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
       const userTokenValidation = await validateSlackToken(result.authed_user.access_token);
-      
+      console.log('User token validation:', JSON.stringify(userTokenValidation, null, 2));
+
       if (userTokenValidation.valid) {
         await saveUserToken(result.authed_user.id, result.authed_user.access_token);
         if (result.access_token) {
           const workspaceTokenValidation = await validateSlackToken(result.access_token);
+          console.log('Workspace token validation:', JSON.stringify(workspaceTokenValidation, null, 2));
           if (workspaceTokenValidation.valid) {
             return res.send(`
               <html>
@@ -257,7 +277,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
           </html>
         `);
       } else {
-        console.error(`User token validation failed: ${userTokenValidation.reason}`);
+        console.error(`User token validation failed: ${userTokenValidation.reason}`, userTokenValidation);
         return res.status(400).send(`
           <html>
             <head><title>Authentication Failed</title></head>
@@ -270,12 +290,21 @@ app.get('/slack/oauth_redirect', async (req, res) => {
         `);
       }
     }
-    
+
+    // Log why user token is missing
+    console.error('Missing authed_user.access_token. authed_user:', result.authed_user || 'Missing');
     if (result.access_token) {
       const workspaceTokenValidation = await validateSlackToken(result.access_token);
-      
+      console.log('Workspace token validation:', JSON.stringify(workspaceTokenValidation, null, 2));
+
       if (workspaceTokenValidation.valid && result.authed_user && result.authed_user.id) {
         await saveUserToken(result.authed_user.id, result.access_token);
+        // Notify user via DM
+        await botClient.chat.postMessage({
+          token: result.access_token,
+          channel: result.authed_user.id,
+          text: `Authentication partially successful. Only a workspace token was obtained. To enable full functionality in private channels, DMs, and MPIMs, please reauthorize: https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=channels:history,groups:history,im:history,mpim:history,reactions:read,channels:read,groups:read,im:read,mpim:read,users:read&redirect_uri=${redirectURI}`
+        }).catch(err => console.error('Failed to send DM:', err));
         return res.send(`
           <html>
             <head><title>Authentication Partially Successful</title></head>
@@ -291,7 +320,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
         `);
       }
     }
-    
+
     console.error('No valid tokens found in the response');
     return res.status(400).send(`
       <html>
@@ -306,7 +335,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
     `);
   } catch (error) {
     console.error('OAuth error details:', error);
-    res.status(500).send(`
+    return res.status(500).send(`
       <html>
         <head><title>Authentication Error</title></head>
         <body>
