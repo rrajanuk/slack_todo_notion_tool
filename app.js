@@ -204,7 +204,7 @@ app.get('/slack/install', (_req, res) => {
 
 app.get('/slack/oauth_redirect', async (req, res) => {
   const { code } = req.query;
-  
+
   try {
     const redirectURI = "https://fathomless-falls-52774-b4a9a959700b.herokuapp.com/slack/oauth_redirect";
     const result = await botClient.oauth.v2.access({
@@ -213,12 +213,15 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       code,
       redirect_uri: redirectURI
     });
-
+  
+    // Log the full OAuth response for debugging
+    console.log('Slack OAuth response:', JSON.stringify(result, null, 2));
+  
     if (!result.ok) {
       console.error('Slack OAuth error:', result.error);
       return res.status(400).send(`Authentication failed: ${result.error}`);
     }
-
+  
     if (result.authed_user && result.authed_user.id && result.authed_user.access_token) {
       const userTokenValidation = await validateSlackToken(result.authed_user.access_token);
       
@@ -255,6 +258,16 @@ app.get('/slack/oauth_redirect', async (req, res) => {
         `);
       } else {
         console.error(`User token validation failed: ${userTokenValidation.reason}`);
+        return res.status(400).send(`
+          <html>
+            <head><title>Authentication Failed</title></head>
+            <body>
+              <h1>Authentication Failed</h1>
+              <p>User token validation failed: ${userTokenValidation.reason}</p>
+              <p>Please try again and approve all requested permissions. <a href="https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=channels:history,groups:history,im:history,mpim:history,reactions:read,channels:read,groups:read,im:read,mpim:read,users:read&redirect_uri=${redirectURI}">Reauthorize</a></p>
+            </body>
+          </html>
+        `);
       }
     }
     
@@ -268,10 +281,11 @@ app.get('/slack/oauth_redirect', async (req, res) => {
             <head><title>Authentication Partially Successful</title></head>
             <body>
               <h1>Authentication Partially Successful</h1>
-              <p>Only a workspace token was obtained and validated. For best results, please reinstall the app and ensure you approve all permissions.</p>
+              <p>Only a workspace token was obtained and validated. To use the wonder-woman reaction in private channels, DMs, or MPIMs, please reauthorize and approve all permissions.</p>
               <p>Token type: Workspace token</p>
               <p>Scopes: ${workspaceTokenValidation.scopes.join(', ')}</p>
-              <p>You can close this window now.</p>
+              <p><a href="https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=channels:history,groups:history,im:history,mpim:history,reactions:read,channels:read,groups:read,im:read,mpim:read,users:read&redirect_uri=${redirectURI}">Reauthorize</a></p>
+              <p>You can close this window after reauthorizing.</p>
             </body>
           </html>
         `);
@@ -286,6 +300,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
           <h1>Authentication Failed</h1>
           <p>No valid token was found in the response. Please try again and ensure you approve all requested permissions.</p>
           <p>Error: No valid token found or validation failed</p>
+          <p><a href="https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=channels:history,groups:history,im:history,mpim:history,reactions:read,channels:read,groups:read,im:read,mpim:read,users:read&redirect_uri=${redirectURI}">Reauthorize</a></p>
         </body>
       </html>
     `);
@@ -298,6 +313,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
           <h1>Authentication Error</h1>
           <p>An error occurred during authentication.</p>
           <p>Error: ${error.message}</p>
+          <p><a href="https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=channels:history,groups:history,im:history,mpim:history,reactions:read,channels:read,groups:read,im:read,mpim:read,users:read&redirect_uri=${redirectURI}">Try Again</a></p>
         </body>
       </html>
     `);
