@@ -16,18 +16,20 @@ async function connectDB() {
       CREATE TABLE IF NOT EXISTS user_tokens (
         user_id TEXT PRIMARY KEY,
         token TEXT NOT NULL,
+        team_id TEXT,
         notion_task_db_id TEXT,
         notion_page_id TEXT,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
     
-    // Add notion_task_db_id column if it doesn't exist
+    // Add new columns if they don't exist
     try {
       await pool.query(`
         ALTER TABLE user_tokens 
         ADD COLUMN IF NOT EXISTS notion_task_db_id TEXT,
-        ADD COLUMN IF NOT EXISTS notion_page_id TEXT
+        ADD COLUMN IF NOT EXISTS notion_page_id TEXT,
+        ADD COLUMN IF NOT EXISTS team_id TEXT
       `);
     } catch (alterError) {
       console.error('Error altering table:', alterError);
@@ -39,16 +41,16 @@ async function connectDB() {
   }
 }
 
-async function saveUserToken(userId, token) {
+async function saveUserToken(userId, token, teamId) {
   try {
     const query = `
-      INSERT INTO user_tokens (user_id, token, updated_at)
-      VALUES ($1, $2, CURRENT_TIMESTAMP)
+      INSERT INTO user_tokens (user_id, token, team_id, updated_at)
+      VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
       ON CONFLICT (user_id) 
-      DO UPDATE SET token = $2, updated_at = CURRENT_TIMESTAMP
+      DO UPDATE SET token = $2, team_id = $3, updated_at = CURRENT_TIMESTAMP
     `;
-    await pool.query(query, [userId, token]);
-    console.log(`Saved token for user: ${userId}`);
+    await pool.query(query, [userId, token, teamId]);
+    console.log(`Saved token for user: ${userId} in workspace: ${teamId}`);
   } catch (error) {
     console.error('Error saving user token:', error);
   }

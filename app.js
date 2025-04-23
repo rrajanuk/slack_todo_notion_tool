@@ -295,10 +295,13 @@ app.get('/slack/oauth_redirect', async (req, res) => {
       console.log('User token validation:', JSON.stringify(userTokenValidation, null, 2));
 
       if (userTokenValidation.valid) {
-        await saveUserToken(result.authed_user.id, result.authed_user.access_token);
+        // Save token with team ID
+        await saveUserToken(result.authed_user.id, result.authed_user.access_token, result.team.id);
+        
         if (result.access_token) {
           const workspaceTokenValidation = await validateSlackToken(result.access_token);
           console.log('Workspace token validation:', JSON.stringify(workspaceTokenValidation, null, 2));
+          
           if (workspaceTokenValidation.valid) {
             return res.send(`
               <html>
@@ -309,11 +312,13 @@ app.get('/slack/oauth_redirect', async (req, res) => {
                   <p>Token types: User token, Workspace token</p>
                   <p>Scopes: ${userTokenValidation.scopes.join(', ')}, ${workspaceTokenValidation.scopes.join(', ')}</p>
                   <p>You can close this window now.</p>
+                  <p><small>If you ever want to uninstall this app, visit <a href="/slack/uninstall">the uninstall page</a>.</small></p>
                 </body>
               </html>
             `);
           }
         }
+        
         return res.send(`
           <html>
             <head><title>Authentication Successful</title></head>
@@ -323,6 +328,7 @@ app.get('/slack/oauth_redirect', async (req, res) => {
               <p>Token type: User token</p>
               <p>Scopes: ${userTokenValidation.scopes.join(', ')}</p>
               <p>You can close this window now.</p>
+              <p><small>If you ever want to uninstall this app, visit <a href="/slack/uninstall">the uninstall page</a>.</small></p>
             </body>
           </html>
         `);
@@ -417,6 +423,20 @@ app.post('/slack/events', verifySlackRequest, async (req, res) => {
 
   if (type === 'event_callback') {
     console.log('Received event:', JSON.stringify(event, null, 2));
+    
+    // Handle app_uninstalled event
+    if (event?.type === 'app_uninstalled') {
+      console.log('App uninstalled from workspace');
+      try {
+        // Clean up user tokens for this workspace
+        const teamId = event.team_id;
+        await cleanupWorkspaceData(teamId);
+        console.log(`Successfully cleaned up data for workspace: ${teamId}`);
+      } catch (error) {
+        console.error('Error cleaning up workspace data:', error);
+      }
+      return res.sendStatus(200);
+    }
     
     if (event?.type === 'reaction_added') {
       console.log(`Reaction received: "${event.reaction}" from user: ${event.user}`);
@@ -941,9 +961,59 @@ async function handleReactionAdded(event) {
   }
 }
 
+// Helper function to clean up workspace data
+async function cleanupWorkspaceData(teamId) {
+  try {
+    // Get all users from this workspace
+    const result = await pool.query('SELECT user_id FROM user_tokens WHERE team_id = $1', [teamId]);
+    
+    // Delete all tokens and Notion mappings for users in this workspace
+    if (result.rows.length > 0) {
+      const userIds = result.rows.map(row => row.user_id);
+      await pool.query('DELETE FROM user_tokens WHERE user_id = ANY($1)', [userIds]);
+      console.log(`Deleted data for ${userIds.length} users from workspace ${teamId}`);
+    }
+  } catch (error) {
+    console.error('Error cleaning up workspace data:', error);
+    throw error;
+  }
+}
+
 // ──────────────────────────────────────────────────────────────
 // 9. Root health‑check & server start
 // ──────────────────────────────────────────────────────────────
+
+// Add uninstall endpoint
+app.get('/slack/uninstall', async (req, res) => {
+  res.send(`
+    <html>
+      <head>
+        <title>Uninstall Slack-Notion Integration</title>
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+          .button { display: inline-block; padding: 12px 24px; background: #E01E5A; color: white; text-decoration: none; border-radius: 4px; margin: 20px 0; }
+          .button:hover { background: #C41E5A; }
+          .warning { color: #E01E5A; }
+        </style>
+      </head>
+      <body>
+        <h1>Uninstall Slack-Notion Integration</h1>
+        <p>If you wish to remove this integration from your Slack workspace, you have two options:</p>
+        
+        <h2>Option 1: Remove via Slack</h2>
+        <p>1. Go to your <a href="https://slack.com/apps/manage" target="_blank">Slack App Management page</a></p>
+        <p>2. Find "Notion Task Creator" and click "Remove"</p>
+        
+        <h2>Option 2: Remove via OAuth</h2>
+        <p class="warning">⚠️ Warning: This will remove the integration and all associated data from your workspace.</p>
+        <a href="https://slack.com/oauth/v2/revoke" class="button">Revoke Access</a>
+        
+        <p><small>Note: Your existing Notion tasks and databases will remain unchanged.</small></p>
+      </body>
+    </html>
+  `);
+});
+
 app.get('/', (_req, res) => res.send('Slack‑Notion Integration Bot is running!'));
 
 app.listen(port, () => console.log(`Server listening on port ${port}`));
