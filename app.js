@@ -998,13 +998,8 @@ app.get('/slack/uninstall', async (req, res) => {
       </head>
       <body>
         <h1>Uninstall Slack-Notion Integration</h1>
-        <p>If you wish to remove this integration from your Slack workspace, you have two options:</p>
+        <p>To remove this integration from your Slack workspace, you can revoke access through Slack's OAuth system:</p>
         
-        <h2>Option 1: Remove via Slack</h2>
-        <p>1. Go to your <a href="https://slack.com/apps/manage" target="_blank">Slack App Management page</a></p>
-        <p>2. Find "Notion Task Creator" and click "Remove"</p>
-        
-        <h2>Option 2: Remove via OAuth</h2>
         <p class="warning">⚠️ Warning: This will remove the integration and all associated data from your workspace.</p>
         <a href="https://slack.com/oauth/v2/revoke" class="button">Revoke Access</a>
         
