@@ -7,7 +7,7 @@ const axios = require('axios');
 const { WebClient } = require('@slack/web-api');
 const { createNotionTask } = require('./notion');
 const { parseDueDate } = require('./dateParser');
-const { connectDB, saveUserToken, getUserToken } = require('./db');
+const { connectDB, saveUserToken, getUserToken, deleteUserToken } = require('./db');
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -967,11 +967,26 @@ async function cleanupWorkspaceData(teamId) {
     // Get all users from this workspace
     const result = await pool.query('SELECT user_id FROM user_tokens WHERE team_id = $1', [teamId]);
     
-    // Delete all tokens and Notion mappings for users in this workspace
+    // Delete tokens for each user in this workspace
     if (result.rows.length > 0) {
-      const userIds = result.rows.map(row => row.user_id);
-      await pool.query('DELETE FROM user_tokens WHERE user_id = ANY($1)', [userIds]);
-      console.log(`Deleted data for ${userIds.length} users from workspace ${teamId}`);
+      let successCount = 0;
+      let failCount = 0;
+      
+      for (const row of result.rows) {
+        const userId = row.user_id;
+        const deleteResult = await deleteUserToken(userId);
+        
+        if (deleteResult.success) {
+          successCount++;
+        } else {
+          failCount++;
+          console.error(`Failed to delete token for user ${userId}: ${deleteResult.error}`);
+        }
+      }
+      
+      console.log(`Deleted tokens for ${successCount} users from workspace ${teamId} (${failCount} failed)`);
+    } else {
+      console.log(`No users found for workspace ${teamId}`);
     }
   } catch (error) {
     console.error('Error cleaning up workspace data:', error);
@@ -985,31 +1000,160 @@ async function cleanupWorkspaceData(teamId) {
 
 // Add uninstall endpoint
 app.get('/slack/uninstall', async (req, res) => {
+  const userId = req.query.user_id;
+  let uninstallStatus = null;
+  
+  // If there's a user_id, attempt to delete the token
+  if (userId) {
+    try {
+      uninstallStatus = await deleteUserToken(userId);
+      console.log(`Uninstall request for user ${userId} processed:`, uninstallStatus);
+    } catch (error) {
+      console.error(`Error processing uninstall for user ${userId}:`, error);
+      uninstallStatus = { success: false, error: error.message };
+    }
+  }
+  
+  // Render the appropriate page based on the status
+  if (uninstallStatus && uninstallStatus.success) {
+    // Successful uninstallation
+    res.send(`
+      <html>
+        <head>
+          <title>Slack-Notion Integration Uninstalled</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+            .success { color: #2EB67D; font-weight: bold; }
+            .message { background: #F8F8F8; padding: 20px; border-radius: 5px; margin: 20px 0; }
+          </style>
+        </head>
+        <body>
+          <h1>Uninstallation Complete</h1>
+          <div class="message">
+            <p class="success">✓ Your Slack-Notion integration has been removed. All associated data has been cleared.</p>
+            <p>Your existing Notion tasks and databases remain untouched.</p>
+          </div>
+          <p>If you'd like to reinstall the app in the future, you can visit our <a href="/">homepage</a>.</p>
+        </body>
+      </html>
+    `);
+  } else if (uninstallStatus && !uninstallStatus.success) {
+    // Failed uninstallation with specific error
+    res.send(`
+      <html>
+        <head>
+          <title>Uninstall Error</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+            .error { color: #E01E5A; font-weight: bold; }
+            .message { background: #F8F8F8; padding: 20px; border-radius: 5px; margin: 20px 0; }
+            .button { display: inline-block; padding: 12px 24px; background: #E01E5A; color: white; text-decoration: none; border-radius: 4px; margin: 20px 0; }
+            .button:hover { background: #C41E5A; }
+          </style>
+        </head>
+        <body>
+          <h1>Uninstall Error</h1>
+          <div class="message">
+            <p class="error">There was an error uninstalling the Slack-Notion integration:</p>
+            <p>${uninstallStatus.error}</p>
+          </div>
+          <p>You can still uninstall the app from your Slack workspace:</p>
+          <a href="https://slack.com/apps/manage" class="button">Manage Slack Apps</a>
+        </body>
+      </html>
+    `);
+  } else {
+    // Initial uninstall page (no user_id provided yet)
+    res.send(`
+      <html>
+        <head>
+          <title>Uninstall Slack-Notion Integration</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+            .button { display: inline-block; padding: 12px 24px; background: #E01E5A; color: white; text-decoration: none; border-radius: 4px; margin: 20px 0; }
+            .button:hover { background: #C41E5A; }
+            .warning { color: #E01E5A; }
+            .message { background: #F8F8F8; padding: 20px; border-radius: 5px; margin: 20px 0; }
+          </style>
+        </head>
+        <body>
+          <h1>Uninstall Slack-Notion Integration</h1>
+          <div class="message">
+            <p>Uninstalling this integration will:</p>
+            <ul>
+              <li>Remove the app from your Slack workspace</li>
+              <li>Delete your tokens and connection data from our database</li>
+              <li>Stop any new tasks from being created via Slack reactions</li>
+            </ul>
+            <p class="warning">⚠️ Note: Your existing Notion tasks and databases will remain unchanged.</p>
+          </div>
+          <p>To complete the uninstallation process, click the button below:</p>
+          <a href="https://slack.com/apps/manage" class="button">Uninstall from Slack</a>
+          <p><small>After removing the app from Slack, you'll be redirected back here to confirm your data has been cleared.</small></p>
+        </body>
+      </html>
+    `);
+  }
+});
+
+// Direct uninstall endpoint - for programmatic uninstalls
+app.post('/slack/uninstall/user', async (req, res) => {
+  const userId = req.body.user_id;
+  
+  if (!userId) {
+    return res.status(400).json({
+      success: false,
+      error: 'Missing user_id parameter'
+    });
+  }
+  
+  try {
+    const result = await deleteUserToken(userId);
+    
+    if (result.success) {
+      console.log(`User ${userId} successfully uninstalled via direct endpoint`);
+      return res.status(200).json({
+        success: true,
+        message: 'User successfully uninstalled'
+      });
+    } else {
+      console.error(`Failed to uninstall user ${userId} via direct endpoint: ${result.error}`);
+      return res.status(404).json({
+        success: false,
+        error: result.error
+      });
+    }
+  } catch (error) {
+    console.error(`Error uninstalling user ${userId} via direct endpoint:`, error);
+    return res.status(500).json({
+      success: false,
+      error: 'Internal server error'
+    });
+  }
+});
+
+app.get('/', (_req, res) => {
   res.send(`
     <html>
       <head>
-        <title>Uninstall Slack-Notion Integration</title>
+        <title>Slack-Notion Integration</title>
         <style>
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 600px; margin: 40px auto; padding: 0 20px; }
-          .button { display: inline-block; padding: 12px 24px; background: #E01E5A; color: white; text-decoration: none; border-radius: 4px; margin: 20px 0; }
-          .button:hover { background: #C41E5A; }
-          .warning { color: #E01E5A; }
+          .links { margin-top: 30px; }
+          .links a { display: inline-block; margin-right: 20px; }
         </style>
       </head>
       <body>
-        <h1>Uninstall Slack-Notion Integration</h1>
-        <p>To remove this integration from your Slack workspace, you can revoke access through Slack's OAuth system:</p>
+        <h1>Slack-Notion Integration Bot</h1>
+        <p>This integration allows you to create Notion tasks from Slack messages by adding the :wonder-woman: reaction.</p>
         
-        <p class="warning">⚠️ Warning: This will remove the integration and all associated data from your workspace.</p>
-        <a href="https://slack.com/apps/manage" class="button">Manage Slack Apps</a>
-        
-        <p><small>Note: Your existing Notion tasks and databases will remain unchanged.</small></p>
-        <p><small>To uninstall, click the button above, find "Notion Task Creator" in the list, and click "Remove".</small></p>
+        <div class="links">
+          <a href="/slack/install">Install App</a> | 
+          <a href="/slack/uninstall">Uninstall App</a>
+        </div>
       </body>
     </html>
   `);
 });
-
-app.get('/', (_req, res) => res.send('Slack‑Notion Integration Bot is running!'));
 
 app.listen(port, () => console.log(`Server listening on port ${port}`));

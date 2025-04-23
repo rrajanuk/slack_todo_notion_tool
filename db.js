@@ -222,6 +222,30 @@ async function saveNotionTaskDatabaseId(userId, taskDbId, pageId) {
   }
 }
 
+// Add a deleteUserToken function
+async function deleteUserToken(userId) {
+  if (!userId) {
+    console.error('deleteUserToken called with null or undefined userId');
+    return { success: false, error: 'Invalid user ID' };
+  }
+  
+  try {
+    console.log(`Attempting to delete token for user: ${userId}`);
+    const result = await pool.query('DELETE FROM user_tokens WHERE user_id = $1 RETURNING user_id', [userId]);
+    
+    if (result.rowCount === 0) {
+      console.log(`No token found to delete for user: ${userId}`);
+      return { success: false, error: 'User not found' };
+    }
+    
+    console.log(`Successfully deleted token for user: ${userId}`);
+    return { success: true };
+  } catch (error) {
+    console.error(`Database error while deleting token for user ${userId}:`, error);
+    return { success: false, error: error.message };
+  }
+}
+
 module.exports = {
   connectDB,
   saveUserToken,
@@ -230,5 +254,6 @@ module.exports = {
   userExists,
   saveUserNotionIds,
   saveNotionTaskDatabaseId,
-  getUserNotionIds
+  getUserNotionIds,
+  deleteUserToken
 }; 
