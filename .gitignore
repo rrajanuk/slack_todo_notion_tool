@@ -7,6 +7,9 @@ yarn-error.log
 # Environment variables
 .env
 
+# User tokens (sensitive data)
+userTokens.json
+
 # OS-specific files
 .DS_Store
-Thumbs.db 
+Thumbs.db
